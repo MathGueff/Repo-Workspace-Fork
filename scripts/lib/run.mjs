@@ -41,10 +41,28 @@ export function runYarnInstall(repo, config, root = ROOT, options = {}) {
  * @param {string[]} repos
  * @param {{ nodeVersionByRepo: Record<string, string> }} config
  * @param {string} [root]
+ * @param {{ yarnRepos?: string[], denoSkipped?: string[] }} [partition]
  */
-export function runYarnInstallSequential(repos, config, root = ROOT) {
-  for (const repo of repos) {
+export function runYarnInstallSequential(
+  repos,
+  config,
+  root = ROOT,
+  partition = {},
+) {
+  const yarnRepos = partition.yarnRepos ?? repos;
+  const denoSkipped = partition.denoSkipped ?? [];
+
+  for (const repo of denoSkipped) {
+    console.error(`\n→ ${repo}: (Deno) pulando yarn install`);
+  }
+
+  for (const repo of yarnRepos) {
     runYarnInstall(repo, config, root, { exitOnFail: true });
+  }
+
+  if (yarnRepos.length === 0) {
+    console.error("\nConcluído: nenhum repo Yarn na seleção (só Deno, se houver).");
+    return;
   }
   console.error("\nConcluído: yarn em todos os selecionados.");
 }
@@ -82,12 +100,32 @@ export function buildParallelCommands(
   });
 }
 
+const SIGNAL_EXIT_CODES = new Set(["SIGINT", "SIGTERM", "SIGBREAK", "SIGHUP"]);
+
+/**
+ * Detecta Ctrl+C / kill via close events do concurrently (SIGINT remapeia exit 0).
+ * Também cobre exitCode string de sinal e flag local — no Windows os filhos
+ * às vezes morrem pelo console sem `killed: true`.
+ * @param {unknown} closeEvents
+ * @param {boolean} [signalSeen]
+ * @returns {boolean}
+ */
+export function wasInterruptedBySignal(closeEvents, signalSeen = false) {
+  if (signalSeen) return true;
+  if (!Array.isArray(closeEvents)) return false;
+  return closeEvents.some((event) => {
+    if (!event) return false;
+    if (event.killed === true) return true;
+    return SIGNAL_EXIT_CODES.has(event.exitCode);
+  });
+}
+
 /**
  * @param {Array<{ repo: string, command: string }>} entries
  * @param {{ nodeVersionByRepo: Record<string, string> }} config
  * @param {string} [root]
  * @param {NodeJS.ProcessEnv} [extraEnv]
- * @returns {Promise<void>}
+ * @returns {Promise<{ interrupted: boolean }>}
  */
 export async function runCommandsParallel(
   entries,
@@ -105,12 +143,41 @@ export async function runCommandsParallel(
 
   const prefixColors = entries.map((_, i) => COLORS[i % COLORS.length]);
 
-  const { result } = concurrently(commands, {
-    prefix: "name",
-    prefixColors,
-    restartTries: 0,
-  });
-  await result;
+  let signalSeen = false;
+  const onSignal = () => {
+    signalSeen = true;
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  if (process.platform === "win32") {
+    process.on("SIGBREAK", onSignal);
+  }
+
+  try {
+    const { result } = concurrently(commands, {
+      prefix: "name",
+      prefixColors,
+      restartTries: 0,
+    });
+
+    try {
+      const events = await result;
+      return {
+        interrupted: wasInterruptedBySignal(events, signalSeen),
+      };
+    } catch (events) {
+      if (wasInterruptedBySignal(events, signalSeen)) {
+        return { interrupted: true };
+      }
+      throw events;
+    }
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
+    if (process.platform === "win32") {
+      process.off("SIGBREAK", onSignal);
+    }
+  }
 }
 
 /**
@@ -118,12 +185,12 @@ export async function runCommandsParallel(
  * @param {string} yarnScript ex.: "dev"
  * @param {{ nodeVersionByRepo: Record<string, string> }} config
  * @param {string} [root]
- * @returns {Promise<void>}
+ * @returns {Promise<{ interrupted: boolean }>}
  */
 export async function runYarnParallel(repos, yarnScript, config, root = ROOT) {
   const entries = repos.map((repo) => ({
     repo,
     command: `yarn ${yarnScript}`,
   }));
-  await runCommandsParallel(entries, config, root);
+  return runCommandsParallel(entries, config, root);
 }

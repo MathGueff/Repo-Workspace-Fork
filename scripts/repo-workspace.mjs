@@ -21,9 +21,14 @@
 import { parseArgs, printHelp } from "./lib/args.mjs";
 import {
   discoverPackageRepos,
-  filterWithScript,
+  discoverWorkspaceRepos,
   loadConfig,
 } from "./lib/config.mjs";
+import {
+  ensureDenoAvailable,
+  reposNeedingYarnInstall,
+  resolveDevCommands,
+} from "./lib/dev.mjs";
 import {
   checkoutRepos,
   createBranchRepos,
@@ -34,10 +39,10 @@ import {
   syncRepos,
 } from "./lib/git.mjs";
 import { resolveRoot } from "./lib/root.mjs";
+import { runDevReselectLoop } from "./lib/dev-loop.mjs";
 import {
   runCommandsParallel,
   runYarnInstallSequential,
-  runYarnParallel,
 } from "./lib/run.mjs";
 import { resolveSelection } from "./lib/select.mjs";
 import { resolveTestCommands } from "./lib/test.mjs";
@@ -45,13 +50,29 @@ import { activateRepos, readScanRepositories } from "./lib/workspace.mjs";
 import path from "node:path";
 
 /**
+ * Loop pós-Ctrl+C só faz sentido quando a seleção veio do multiselect.
+ * @param {{ all: boolean, cliRepos: string[] }} parsed
+ * @param {string} [skipPromptEnv]
+ */
+function isInteractiveSelection(
+  parsed,
+  skipPromptEnv = process.env.REPOS_SKIP_PROMPT,
+) {
+  return (
+    !parsed.all &&
+    parsed.cliRepos.length === 0 &&
+    skipPromptEnv !== "1"
+  );
+}
+
+/**
  * @param {object} parsed
  * @param {object} config
  * @param {string} modeLabel
  * @param {string} root
  */
-async function selectPackageRepos(parsed, config, modeLabel, root) {
-  const discovered = discoverPackageRepos(config, root);
+async function selectWorkspaceRepos(parsed, config, modeLabel, root) {
+  const discovered = discoverWorkspaceRepos(config, root);
 
   if (discovered.length === 0) {
     if (parsed.cliRepos.length > 0) {
@@ -63,14 +84,14 @@ async function selectPackageRepos(parsed, config, modeLabel, root) {
     }
     if (parsed.mode === "install") {
       console.error(
-        "[repos] Nenhuma subpasta irmã com package.json. " +
+        "[repos] Nenhuma subpasta irmã com package.json ou deno.json (tasks.dev). " +
           "Só as dependências desta raiz foram instaladas. " +
           "Quando tiver os outros repositórios, coloque este projeto na mesma pasta pai que eles.",
       );
       return null;
     }
     console.error(
-      "Nenhum repositório encontrado (pastas com package.json na raiz).",
+      "Nenhum repositório encontrado (pastas com package.json ou deno.json com tasks.dev).",
     );
     process.exit(1);
   }
@@ -85,14 +106,64 @@ async function selectPackageRepos(parsed, config, modeLabel, root) {
   });
 }
 
+/**
+ * @param {string[]} selected
+ * @param {object} config
+ * @param {string} root
+ */
+function installSelected(selected, config, root) {
+  const yarnRepos = reposNeedingYarnInstall(selected, root);
+  const denoSkipped = selected.filter((repo) => !yarnRepos.includes(repo));
+  runYarnInstallSequential(selected, config, root, {
+    yarnRepos,
+    denoSkipped,
+  });
+}
+
+/**
+ * @param {string[]} selected
+ * @param {object} config
+ * @param {string} root
+ */
+async function runDevParallel(selected, config, root) {
+  const { commands, skipped } = resolveDevCommands(selected, root);
+  if (skipped.length) {
+    console.error(
+      `Sem script/task dev (ignorados): ${skipped.join(", ")}`,
+    );
+  }
+  if (commands.length === 0) {
+    console.error("Nenhum repo selecionado tem script yarn dev ou deno task dev.");
+    process.exit(1);
+  }
+
+  const needsDeno = commands.some((c) => c.command.startsWith("deno "));
+  if (needsDeno) {
+    try {
+      ensureDenoAvailable();
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err);
+      console.error(message);
+      process.exit(1);
+    }
+  }
+
+  return runCommandsParallel(commands, config, root);
+}
+
 async function runInstall(parsed, config, root) {
-  const selected = await selectPackageRepos(parsed, config, "install", root);
+  const selected = await selectWorkspaceRepos(parsed, config, "install", root);
   if (selected === null) return;
-  runYarnInstallSequential(selected, config, root);
+  installSelected(selected, config, root);
 }
 
 async function runParallelScript(parsed, config, scriptName, root) {
-  const selected = await selectPackageRepos(
+  if (scriptName !== "dev") {
+    console.error(`Script paralelo não suportado: ${scriptName}`);
+    process.exit(1);
+  }
+
+  const selected = await selectWorkspaceRepos(
     parsed,
     config,
     scriptName,
@@ -100,20 +171,16 @@ async function runParallelScript(parsed, config, scriptName, root) {
   );
   if (selected === null) return;
 
-  const { withScript, skipped } = filterWithScript(
-    selected,
-    scriptName,
+  const discovered = discoverWorkspaceRepos(config, root);
+  console.error("\n→ Iniciando dev nos selecionados com script/task dev…");
+  await runDevReselectLoop({
+    initialSelected: selected,
+    discovered,
+    interactiveLoop: isInteractiveSelection(parsed),
+    config,
     root,
-  );
-  if (skipped.length) {
-    console.error(`Sem script ${scriptName} (ignorados): ${skipped.join(", ")}`);
-  }
-  if (withScript.length === 0) {
-    console.error(`Nenhum repo selecionado tem script ${scriptName}.`);
-    process.exit(1);
-  }
-
-  await runYarnParallel(withScript, scriptName, config, root);
+    runParallel: runDevParallel,
+  });
 }
 
 async function runTests(parsed, config, root) {
@@ -165,22 +232,21 @@ async function runTests(parsed, config, root) {
 }
 
 async function runSetup(parsed, config, root) {
-  const selected = await selectPackageRepos(parsed, config, "setup", root);
+  const selected = await selectWorkspaceRepos(parsed, config, "setup", root);
   if (selected === null) return;
 
-  runYarnInstallSequential(selected, config, root);
+  installSelected(selected, config, root);
 
-  const { withScript, skipped } = filterWithScript(selected, "dev", root);
-  if (skipped.length) {
-    console.error(`Sem script dev (ignorados): ${skipped.join(", ")}`);
-  }
-  if (withScript.length === 0) {
-    console.error("Nenhum repo selecionado tem script dev.");
-    process.exit(1);
-  }
-
-  console.error("\n→ Iniciando yarn dev nos selecionados com script dev…");
-  await runYarnParallel(withScript, "dev", config, root);
+  const discovered = discoverWorkspaceRepos(config, root);
+  console.error("\n→ Iniciando dev nos selecionados com script/task dev…");
+  await runDevReselectLoop({
+    initialSelected: selected,
+    discovered,
+    interactiveLoop: isInteractiveSelection(parsed),
+    config,
+    root,
+    runParallel: runDevParallel,
+  });
 }
 
 async function runOpen(parsed, config, root) {
