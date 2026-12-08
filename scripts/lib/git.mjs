@@ -78,6 +78,23 @@ export function currentBranchName(repoPath) {
 }
 
 /**
+ * Lista cada repo com a branch atual. Somente leitura.
+ * @param {{ repos: string[], reposRoot?: string }} options
+ * @returns {{ name: string, branch: string }[]}
+ */
+export function listBranches({ repos, reposRoot = ROOT }) {
+  const rows = repos.map((name) => ({
+    name,
+    branch: currentBranchName(join(reposRoot, name)),
+  }));
+  const width = Math.max(0, ...rows.map((r) => r.name.length));
+  for (const { name, branch } of rows) {
+    console.log(`${name.padEnd(width)}  ${branch}`);
+  }
+  return rows;
+}
+
+/**
  * @param {{ branch: string, repos: string[], reposRoot?: string }} options
  * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
  */
@@ -324,6 +341,134 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
     const switchPart =
       fromBranch === branch ? `já em ${branch}` : `${fromBranch} -> ${branch}`;
     console.log(`${prefix} ok: ${switchPart} — ${detail.split("\n")[0]}`);
+    okCount++;
+  }
+
+  console.log("");
+  console.log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
+
+  return {
+    okCount,
+    errorCount,
+    skippedCount,
+    exitCode: errorCount + skippedCount > 0 ? 1 : 0,
+  };
+}
+
+/**
+ * Cria e faz checkout de `newBranch` a partir de `sourceBranch` em cada clone.
+ * Faz fetch e parte de `origin/<origem>`, exceto se a local já contém o remoto.
+ * Working tree sujo → pulado. Nova branch já existente localmente → erro.
+ *
+ * @param {{ newBranch: string, sourceBranch: string, repos: string[], reposRoot?: string }} options
+ * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
+ */
+export function createBranchRepos({
+  newBranch,
+  sourceBranch,
+  repos,
+  reposRoot = ROOT,
+}) {
+  let okCount = 0;
+  let errorCount = 0;
+  let skippedCount = 0;
+
+  for (const name of repos) {
+    const repoPath = join(reposRoot, name);
+    const prefix = `[${name}]`;
+
+    if (!existsSync(repoPath)) {
+      console.log(`${prefix} erro: pasta não encontrada (${repoPath})`);
+      errorCount++;
+      continue;
+    }
+
+    if (!isGitRepo(repoPath)) {
+      console.log(`${prefix} erro: não é um repositório git`);
+      errorCount++;
+      continue;
+    }
+
+    const status = runGit(repoPath, ["status", "--porcelain"]);
+    if (status.exitCode !== 0) {
+      console.log(`${prefix} erro: falha ao ler status (${status.text})`);
+      errorCount++;
+      continue;
+    }
+    if (status.text !== "") {
+      console.log(`${prefix} pulado: working tree sujo`);
+      skippedCount++;
+      continue;
+    }
+
+    if (localBranchExists(repoPath, newBranch)) {
+      console.log(`${prefix} erro: branch '${newBranch}' já existe localmente`);
+      errorCount++;
+      continue;
+    }
+
+    const remotes = runGit(repoPath, ["remote"]);
+    const hasOrigin =
+      remotes.exitCode === 0 &&
+      remotes.text
+        .split("\n")
+        .map((line) => line.trim())
+        .includes("origin");
+
+    if (hasOrigin) {
+      const fetchResult = runGit(repoPath, ["fetch", "origin"]);
+      if (fetchResult.exitCode !== 0) {
+        const reason = fetchResult.text || `exit ${fetchResult.exitCode}`;
+        console.log(`${prefix} erro: falha no fetch (${reason})`);
+        errorCount++;
+        continue;
+      }
+    }
+
+    // Prefere origin/<origem> (recém-buscada) para não partir de uma local
+    // desatualizada; usa a local só se ela já contém o remoto (commits não enviados).
+    const hasLocal = localBranchExists(repoPath, sourceBranch);
+    const hasRemote = hasOrigin && remoteBranchExists(repoPath, sourceBranch);
+
+    /** @type {string | null} */
+    let startPoint = null;
+    if (hasRemote) {
+      const localContainsRemote =
+        hasLocal &&
+        runGit(repoPath, [
+          "merge-base",
+          "--is-ancestor",
+          `origin/${sourceBranch}`,
+          sourceBranch,
+        ]).exitCode === 0;
+      startPoint = localContainsRemote ? sourceBranch : `origin/${sourceBranch}`;
+    } else if (hasLocal) {
+      startPoint = sourceBranch;
+    }
+
+    if (!startPoint) {
+      console.log(
+        `${prefix} erro: branch de origem '${sourceBranch}' não encontrada (local nem origin/${sourceBranch})`,
+      );
+      errorCount++;
+      continue;
+    }
+
+    const createResult = runGit(repoPath, [
+      "switch",
+      "--no-track",
+      "-c",
+      newBranch,
+      startPoint,
+    ]);
+    if (createResult.exitCode !== 0) {
+      const reason = createResult.text || `exit ${createResult.exitCode}`;
+      console.log(`${prefix} erro: falha ao criar branch (${reason})`);
+      errorCount++;
+      continue;
+    }
+
+    console.log(`${prefix} ok: ${newBranch} ← ${startPoint}`);
     okCount++;
   }
 

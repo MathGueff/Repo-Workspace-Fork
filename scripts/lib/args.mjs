@@ -1,7 +1,9 @@
 const YARN_MODES = new Set(["install", "dev", "test", "setup", "open"]);
 const BRANCH_MODES = new Set(["switch", "sync"]);
-const GIT_MODES = new Set([...BRANCH_MODES, "pull"]);
-const ALL_MODES = new Set([...YARN_MODES, ...GIT_MODES]);
+const CREATE_BRANCH_MODE = "create-branch";
+const GIT_MODES = new Set([...BRANCH_MODES, CREATE_BRANCH_MODE, "pull"]);
+const READONLY_MODES = new Set(["branches"]);
+const ALL_MODES = new Set([...YARN_MODES, ...GIT_MODES, ...READONLY_MODES]);
 
 /**
  * Extrai --root / --config de uma lista de args (mutando a lista residual).
@@ -56,6 +58,7 @@ export function extractGlobalFlags(rest) {
  *   | { help: true, mode?: string }
  *   | { mode: 'install'|'dev'|'test'|'setup'|'open'|'pull', all: boolean, cliRepos: string[], reset: boolean, root: string | null, config: string | null }
  *   | { mode: 'switch'|'sync', branch: string, all: boolean, cliRepos: string[], root: string | null, config: string | null }
+ *   | { mode: 'create-branch', newBranch: string, sourceBranch: string, all: boolean, cliRepos: string[], root: string | null, config: string | null }
  */
 export function parseArgs(argv) {
   const mode = argv[2];
@@ -67,11 +70,17 @@ export function parseArgs(argv) {
 
   if (!ALL_MODES.has(mode)) {
     throw new Error(
-      `Modo desconhecido: ${mode}. Use install, dev, test, setup, open, switch, sync ou pull.`,
+      `Modo desconhecido: ${mode}. Use install, dev, test, setup, open, branches, switch, sync, create-branch ou pull.`,
     );
   }
 
   const { root, config, rest } = extractGlobalFlags(rawRest);
+
+  if (mode === CREATE_BRANCH_MODE) {
+    const parsed = parseCreateBranchModeArgs(mode, rest);
+    if (parsed.help) return parsed;
+    return { ...parsed, root, config };
+  }
 
   if (BRANCH_MODES.has(mode)) {
     const parsed = parseBranchModeArgs(mode, rest);
@@ -179,6 +188,83 @@ function parseBranchModeArgs(mode, rest) {
   return { mode, branch, all, cliRepos: repos };
 }
 
+/**
+ * @param {'create-branch'} mode
+ * @param {string[]} rest
+ */
+function parseCreateBranchModeArgs(mode, rest) {
+  let newBranch = null;
+  let sourceBranch = null;
+  /** @type {string[]} */
+  const repos = [];
+  const positional = [];
+  let all = false;
+
+  for (let i = 0; i < rest.length; i++) {
+    const arg = rest[i];
+
+    if (arg === "--from" || arg === "-f") {
+      sourceBranch = rest[++i];
+      if (!sourceBranch) {
+        throw new Error("Informe a branch de origem (--from / -f).");
+      }
+      continue;
+    }
+
+    if (arg === "--repos" || arg === "-r") {
+      const value = rest[++i];
+      if (!value) throw new Error("Informe o valor de --repos / -r.");
+      repos.push(
+        ...value
+          .split(",")
+          .map((s) => s.trim())
+          .filter(Boolean),
+      );
+      continue;
+    }
+
+    if (arg === "--all") {
+      all = true;
+      continue;
+    }
+
+    if (arg === "--help" || arg === "-h") {
+      return { help: true, mode };
+    }
+
+    if (arg === "--") {
+      positional.push(...rest.slice(i + 1));
+      break;
+    }
+
+    if (arg.startsWith("-")) {
+      throw new Error(`Flag desconhecida: ${arg}`);
+    }
+
+    positional.push(arg);
+  }
+
+  if (!newBranch && positional.length > 0) {
+    newBranch = positional.shift();
+  }
+
+  if (!sourceBranch && positional.length > 0) {
+    sourceBranch = positional.shift();
+  }
+
+  if (repos.length === 0 && positional.length > 0) {
+    repos.push(...positional);
+  }
+
+  if (!newBranch || !sourceBranch) {
+    throw new Error(
+      "Informe a nova branch e a origem: yarn create-branch <nova> <origem>",
+    );
+  }
+
+  return { mode, newBranch, sourceBranch, all, cliRepos: repos };
+}
+
 export function printHelp() {
   console.log(`Uso:
   yarn install              → yarn nos repositórios (menu ou CLI)
@@ -189,12 +275,17 @@ export function printHelp() {
   yarn setup                → yarn e depois yarn dev (mesma seleção)
   yarn open                 → ativa repos no Source Control (substitui a lista)
   yarn run open -- --reset
+  yarn branches             → lista cada repo git com a branch atual (somente leitura)
+  yarn branches -- core api
   yarn switch <branch>      → troca de branch nos clones git
   yarn switch <branch> -- --all
   yarn switch <branch> -- core api
   yarn sync <branch>        → switch + fetch + pull --ff-only
   yarn sync <branch> -- --all
   yarn sync <branch> -- core nexus
+  yarn create-branch <nova> <origem>  → git switch -c a partir da origem
+  yarn create-branch feature/x main -- --all
+  yarn create-branch feature/x -f main -- core nexus
   yarn pull                 → git fetch + pull --ff-only (branch atual)
   yarn pull -- --all
   yarn pull -- core nexus
@@ -205,7 +296,9 @@ Flags comuns: --all, nomes após --, REPOS_SKIP_PROMPT=1
   --config <file>           → repos.config.json já resolvido
   REPOS_ROOT=<path>         → alternativa a --root
 
+branches: só lê a branch atual (git branch --show-current); não altera nada.
 switch: working tree sujo pula o repo; sem fetch/pull/force/stash.
 sync: working tree sujo pula o repo; fetch + switch + pull --ff-only.
+create-branch: working tree sujo pula o repo; fetch + parte de origin/<origem> (local só se já contém o remoto); nova branch já existente → erro.
 pull: working tree sujo ou detached HEAD pula o repo; só --ff-only.`);
 }

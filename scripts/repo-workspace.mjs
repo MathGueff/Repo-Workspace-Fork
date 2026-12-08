@@ -11,6 +11,7 @@
  *   yarn switch <branch> [-- --all | -- repo1 repo2]
  *   yarn sync <branch> [-- --all | -- repo1 repo2]
  *   yarn pull [-- --all | -- repo1 repo2]
+ *   yarn create-branch <nova> <origem> [-- --all | -- repo1 repo2]
  *   REPOS_SKIP_PROMPT=1 yarn dev
  *   --root <path> / REPOS_ROOT / --config <file>  (raiz/config externos)
  *
@@ -25,8 +26,10 @@ import {
 } from "./lib/config.mjs";
 import {
   checkoutRepos,
+  createBranchRepos,
   currentBranchName,
   discoverGitRepos,
+  listBranches,
   pullRepos,
   syncRepos,
 } from "./lib/git.mjs";
@@ -216,6 +219,28 @@ async function runOpen(parsed, config, root) {
   }
 }
 
+function runBranches(parsed, config, root) {
+  const discovered = discoverGitRepos(root, config.ignore);
+
+  if (discovered.length === 0) {
+    console.error("Nenhum repositório git encontrado na raiz.");
+    process.exit(1);
+  }
+
+  let repos = discovered;
+  if (parsed.cliRepos.length > 0) {
+    const unknown = parsed.cliRepos.filter((r) => !discovered.includes(r));
+    if (unknown.length) {
+      console.error(`Pastas desconhecidas ou ignoradas: ${unknown.join(", ")}`);
+      console.error(`Disponíveis: ${discovered.join(", ")}`);
+      process.exit(1);
+    }
+    repos = parsed.cliRepos;
+  }
+
+  listBranches({ repos, reposRoot: root });
+}
+
 async function runSwitch(parsed, config, root) {
   const discovered = discoverGitRepos(root, config.ignore);
 
@@ -270,6 +295,37 @@ async function runSync(parsed, config, root) {
 
   const result = syncRepos({
     branch: parsed.branch,
+    repos: selected,
+    reposRoot: root,
+  });
+  process.exit(result.exitCode);
+}
+
+async function runCreateBranch(parsed, config, root) {
+  const discovered = discoverGitRepos(root, config.ignore);
+
+  if (discovered.length === 0) {
+    console.error("Nenhum repositório git encontrado na raiz.");
+    process.exit(1);
+  }
+
+  const selected = await resolveSelection({
+    discovered,
+    all: parsed.all,
+    cliRepos: parsed.cliRepos,
+    mode: "create-branch",
+    message: `Quais repositórios criar '${parsed.newBranch}' a partir de ${parsed.sourceBranch}?`,
+    titleFor: (name) => {
+      const current = currentBranchName(path.join(root, name));
+      return `${name}  (${current})`;
+    },
+  });
+
+  if (selected === null) return;
+
+  const result = createBranchRepos({
+    newBranch: parsed.newBranch,
+    sourceBranch: parsed.sourceBranch,
     repos: selected,
     reposRoot: root,
   });
@@ -341,11 +397,17 @@ async function main() {
     case "open":
       await runOpen(parsed, config, root);
       break;
+    case "branches":
+      runBranches(parsed, config, root);
+      break;
     case "switch":
       await runSwitch(parsed, config, root);
       break;
     case "sync":
       await runSync(parsed, config, root);
+      break;
+    case "create-branch":
+      await runCreateBranch(parsed, config, root);
       break;
     case "pull":
       await runPull(parsed, config, root);

@@ -176,6 +176,50 @@ describe("parseArgs", () => {
       /Informe o valor de --root/,
     );
   });
+
+  it("exige nova branch e origem em create-branch", () => {
+    assert.throws(
+      () => parseArgs(["node", "x", "create-branch"]),
+      /Informe a nova branch e a origem/,
+    );
+    assert.throws(
+      () => parseArgs(["node", "x", "create-branch", "feature/x"]),
+      /Informe a nova branch e a origem/,
+    );
+  });
+
+  it("parseia create-branch com nova, origem e repos", () => {
+    const parsed = parseArgs([
+      "node",
+      "x",
+      "create-branch",
+      "feature/x",
+      "main",
+      "--",
+      "core",
+      "nexus",
+    ]);
+    assert.equal(parsed.mode, "create-branch");
+    assert.equal(parsed.newBranch, "feature/x");
+    assert.equal(parsed.sourceBranch, "main");
+    assert.deepEqual(parsed.cliRepos, ["core", "nexus"]);
+  });
+
+  it("parseia create-branch com --from", () => {
+    const parsed = parseArgs([
+      "node",
+      "x",
+      "create-branch",
+      "feature/x",
+      "-f",
+      "production",
+      "-r",
+      "core",
+    ]);
+    assert.equal(parsed.newBranch, "feature/x");
+    assert.equal(parsed.sourceBranch, "production");
+    assert.deepEqual(parsed.cliRepos, ["core"]);
+  });
 });
 
 describe("flags de open", () => {

@@ -26,6 +26,7 @@ describe("smoke CLI", () => {
     assert.match(r.stdout, /yarn switch/);
     assert.match(r.stdout, /yarn sync/);
     assert.match(r.stdout, /yarn pull/);
+    assert.match(r.stdout, /yarn create-branch/);
     assert.match(r.stdout, /yarn test/);
     assert.doesNotMatch(r.stdout, /yarn tsc/);
   });
@@ -46,6 +47,12 @@ describe("smoke CLI", () => {
     const r = run(["sync"]);
     assert.notEqual(r.status, 0);
     assert.match(r.stderr, /Informe a branch/);
+  });
+
+  it("create-branch sem origem falha", () => {
+    const r = run(["create-branch", "feature/x"]);
+    assert.notEqual(r.status, 0);
+    assert.match(r.stderr, /Informe a nova branch e a origem/);
   });
 
   it("pull com repo inexistente falha", () => {

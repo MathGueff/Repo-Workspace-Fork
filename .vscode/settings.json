@@ -1,0 +1,10 @@
+{
+  "git.autoRepositoryDetection": "subFolders",
+  "git.repositoryScanMaxDepth": 0,
+  "git.scanRepositories": [
+    "core",
+    "indiky-server",
+    "indiky-shorten",
+    "uxvision-web"
+  ]
+}
