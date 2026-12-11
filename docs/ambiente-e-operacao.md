@@ -120,6 +120,7 @@ Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal.
 | `start <repo>` (`up`) | sobe de novo um servidor parado ou que caiu |
 | `ls` (`status`, `ps`) | lista cada servidor com o número, o estado e o pid |
 | `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (`add` sem repo lista os que estão fora; Tab completa) |
+| `focus <repo...>` (`f`) | mostra só os logs desses repos; `focus all` volta a mostrar todos e `focus` sozinho diz o que está em foco |
 | `q` (`quit`, `exit`) | para todos, igual ao Ctrl+C |
 | `help` | mostra a ajuda |
 
@@ -144,6 +145,7 @@ Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem 
 - Linhas `[repo] …` são a saída do próprio servidor (cor por repo).
 - Linhas com o selo **` DEV `** (preto sobre ciano) são do supervisor, sempre com o horário (`HH:MM:SS`) e um ícone por tipo: `▶` ação em andamento, `✔` sucesso, `⚠` aviso ou uso errado, `✖` erro, `■` servidor parado.
 - Servidor que **cai sozinho** sai numa linha inteira com fundo vermelho (`✖ core saiu (código 1)…`).
+- Com `focus`, os logs dos outros repos ficam ocultos, mas os avisos ` DEV ` (crash, parado, install) continuam aparecendo. O prompt vira `dev[core]>` e o `ls` marca os ocultos. As últimas 100 linhas de cada repo oculto ficam guardadas e são mostradas entre réguas quando ele volta ao foco.
 - Respostas de comando (`ls`, `help`, `branches`, `pull`, `checkout`, `sync`) saem entre réguas `── comando ───`, para não se misturarem com logs que chegam no meio.
 
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)

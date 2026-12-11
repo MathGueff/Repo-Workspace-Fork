@@ -444,6 +444,50 @@ describe("superviseCommands: add", () => {
   });
 });
 
+describe("superviseCommands: focus", () => {
+  it("esconde os outros repos, mantém avisos e reexibe o que ficou oculto", async () => {
+    const { input, out, done } = startSupervisor([
+      descriptor("alpha", "tick"),
+      descriptor("beta", "tick"),
+    ]);
+    await waitFor(() => /tick beta 2/.test(out.read()));
+
+    input.write("focus al\n");
+    await waitFor(() => /mostrando só alpha/.test(out.read()));
+    const mark = out.read().length;
+    await new Promise((r) => setTimeout(r, 400));
+    const whileFocused = out.read().slice(mark);
+    assert.match(whileFocused, /\[alpha\] tick alpha/);
+    assert.doesNotMatch(whileFocused, /\[beta\]/, "beta deveria estar oculto");
+
+    input.write("ls\n");
+    await waitFor(() => /beta .*\(oculto pelo focus\)/.test(out.read()));
+
+    input.write("stop beta\n");
+    await waitFor(() => /■ beta parado\./.test(out.read()));
+
+    input.write("focus all\n");
+    await waitFor(() => /── beta: \d+ linhas enquanto oculto/.test(out.read()));
+    const replay = out.read().split("── beta:")[1];
+    assert.match(replay, /\[beta\] tick beta/);
+
+    input.write("q\n");
+    await done;
+  });
+
+  it("focus sem argumento informa o estado; repo desconhecido não muda nada", async () => {
+    const { input, out, done } = startSupervisor([descriptor("alpha")]);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    input.write("focus\n");
+    await waitFor(() => /Mostrando todos/.test(out.read()));
+    input.write("focus nope\n");
+    await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
+    assert.doesNotMatch(out.read(), /mostrando só/);
+    input.write("q\n");
+    await done;
+  });
+});
+
 describe("reposWithDependencyChanges", () => {
   const git = (cwd, ...args) =>
     spawnSync("git", args, { cwd, encoding: "utf8" }).stdout.trim();

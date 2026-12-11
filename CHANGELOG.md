@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- `focus <repo...>` / `focus all` dentro do `yarn dev`: mostra só os logs dos repos escolhidos, mantendo os avisos ` DEV `; o prompt indica o foco e as últimas 100 linhas de cada repo oculto são reexibidas ao voltar ao foco.
 - Saída do supervisor do `dev` separada dos logs dos servidores: selo ` DEV ` com fundo, horário e ícone/cor por tipo (`▶` `✔` `⚠` `✖` `■`), linha inteira em vermelho quando um servidor cai e respostas de `ls` / `help` / `branches` / `pull` / `checkout` / `sync` entre réguas. Eventos de ciclo de vida (`parado`, `saiu`) passam a usar o selo em vez do prefixo do repo.
 - `add <repo...>` dentro do `yarn dev` / fase `dev` do `yarn setup`: sobe um repo que ficou fora da seleção sem reiniciar os outros; `add` sem repo lista os que estão fora.
 - Dentro do `yarn dev` / fase `dev` do `yarn setup`: `install <repo>` (para o servidor, roda `yarn` e sobe de novo), `pull [repo...]`, `checkout <branch> <repo...>`, `sync <branch> <repo...>` e `branches`, reaproveitando as regras do `yarn pull` / `yarn switch` / `yarn sync`. Depois de pull/checkout/sync, sugere `install` quando arquivos de dependência mudaram.

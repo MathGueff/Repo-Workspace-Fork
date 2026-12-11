@@ -1,5 +1,5 @@
 // Servidor dev falso para os testes do supervisor: imprime o pid e fica vivo,
-// ou sai com o código pedido (`crash <code>`).
+// ou sai com o código pedido (`crash <code>`); `tick` imprime uma linha a cada 40ms.
 const [mode = "serve", code = "1"] = process.argv.slice(2);
 const name = process.env.FAKE_NAME ?? "server";
 
@@ -9,4 +9,10 @@ if (mode === "crash") {
 }
 
 console.log(`up ${name} pid=${process.pid}`);
-setInterval(() => {}, 1000);
+
+if (mode === "tick") {
+  let i = 0;
+  setInterval(() => console.log(`tick ${name} ${++i}`), 40);
+} else {
+  setInterval(() => {}, 1000);
+}

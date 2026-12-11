@@ -57,6 +57,8 @@ const COMMAND_ALIASES = {
   branch: "branches",
   br: "branches",
   add: "add",
+  focus: "focus",
+  f: "focus",
 };
 
 const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
@@ -87,6 +89,7 @@ const HELP_ROWS = [
   ["start", "up", "<repo...>", "sobe de novo um servidor parado"],
   ["ls", "status, ps", "", "status de cada servidor"],
   ["add", "", "<repo...>", "sobe um repo que não estava na seleção"],
+  ["focus", "f", "<repo...> | all", "mostra só os logs desses repos (all volta tudo)"],
   ["q", "quit, exit", "", "para todos (igual ao Ctrl+C)"],
   "Repos",
   ["install", "i", "<repo...>", "para, roda yarn e sobe de novo"],
@@ -193,6 +196,9 @@ export const NOTICE_STYLES = {
   stopped: { icon: "■", color: "90" },
   crash: { icon: "✖", color: "1;97;41" },
 };
+
+/** Quantas linhas de um servidor oculto ficam guardadas para o refoco. */
+export const HIDDEN_BUFFER_LINES = 100;
 
 /** Selo dos avisos: preto sobre ciano, para não confundir com `[repo]`. */
 const BADGE_STYLE = "1;30;46";
@@ -367,6 +373,9 @@ export function superviseCommands(descriptors, opts = {}) {
       restartAfterStop: false,
       stopRequested: false,
       busy: false,
+      /** Linhas recebidas enquanto o repo estava fora do foco. */
+      hidden: /** @type {string[]} */ ([]),
+      hiddenDropped: 0,
       /** @type {Array<() => void>} */
       waiters: [],
     };
@@ -386,6 +395,8 @@ export function superviseCommands(descriptors, opts = {}) {
     let shuttingDown = false;
     /** @type {string | null} */
     let opRunning = null;
+    /** Repos em foco; `null` = mostra todos. @type {Set<string> | null} */
+    let focused = null;
     /** @type {Set<import("node:child_process").ChildProcess>} */
     const tasks = new Set();
     /** @type {readline.Interface | null} */
@@ -421,6 +432,69 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
+    const isVisible = (proc) => focused === null || focused.has(proc.name);
+
+    /** Saída do servidor: mostra se estiver em foco; senão guarda para o refoco. */
+    const printServer = (proc, text) => {
+      if (isVisible(proc)) {
+        print(text);
+        return;
+      }
+      proc.hidden.push(text);
+      if (proc.hidden.length > HIDDEN_BUFFER_LINES) {
+        proc.hidden.shift();
+        proc.hiddenDropped += 1;
+      }
+    };
+
+    const basePrompt = () =>
+      focused === null ? "dev> " : `dev[${[...focused].join(",")}]> `;
+    const refreshPrompt = () => {
+      if (rl && terminal) {
+        rl.setPrompt(paint(90, basePrompt()));
+      }
+    };
+
+    /** Mostra o que um repo imprimiu enquanto estava oculto. */
+    const replayHidden = (proc) => {
+      if (proc.hidden.length === 0) return;
+      const lines = proc.hidden.splice(0);
+      const dropped = proc.hiddenDropped;
+      proc.hiddenDropped = 0;
+      const title = dropped
+        ? `${proc.name}: últimas ${lines.length} linhas enquanto oculto (${dropped} mais antigas descartadas)`
+        : `${proc.name}: ${lines.length} linha${lines.length === 1 ? "" : "s"} enquanto oculto`;
+      block(title, () => lines.forEach((l) => print(l)));
+    };
+
+    /** @param {string[]} targets */
+    const setFocus = (targets) => {
+      if (targets.length === 0) {
+        info(
+          focused === null
+            ? 'Mostrando todos. Use "focus <repo>" para ver só um.'
+            : `Em foco: ${[...focused].join(", ")}. "focus all" mostra todos.`,
+        );
+        return;
+      }
+      const wantsAll = targets.some((t) => ["all", "*"].includes(t.toLowerCase()));
+      let next = null;
+      if (!wantsAll) {
+        const { matched, errors } = resolveTargets(targets, names);
+        errors.forEach((e) => warn(e));
+        if (matched.length === 0) return;
+        next = new Set(matched);
+      }
+      const wasHidden = procs.filter((p) => !isVisible(p));
+      focused = next;
+      refreshPrompt();
+      if (focused === null) act("mostrando todos os servidores.");
+      else {
+        act(`mostrando só ${[...focused].join(", ")} ("focus all" volta). Avisos DEV seguem aparecendo.`);
+      }
+      wasHidden.filter((p) => isVisible(p)).forEach(replayHidden);
+    };
+
     const start = (proc) => {
       if (proc.child) {
         warn(`${proc.name} já está rodando (pid ${proc.child.pid}).`);
@@ -439,7 +513,7 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.child = child;
       proc.status = "running";
 
-      const emit = (line) => print(`${proc.prefix} ${line}`);
+      const emit = (line) => printServer(proc, `${proc.prefix} ${line}`);
       const out = createLineSplitter(emit);
       const err = createLineSplitter(emit);
       child.stdout?.on("data", (c) => out.push(c));
@@ -695,7 +769,9 @@ export function superviseCommands(descriptors, opts = {}) {
             : p.status === "stopping"
               ? paint(33, "parando…")
               : paint(31, `parado${p.lastExit ? ` (${p.lastExit})` : ""}`);
-        const extra = p.busy ? paint(33, "  (install em andamento)") : "";
+        const extra =
+          (p.busy ? paint(33, "  (install em andamento)") : "") +
+          (isVisible(p) ? "" : paint(90, "  (oculto pelo focus)"));
         print(
           `  ${String(i + 1).padStart(2)}. ${p.name.padEnd(nameWidth())}  ${state}${extra}`,
         );
@@ -740,6 +816,9 @@ export function superviseCommands(descriptors, opts = {}) {
         }
         case "add":
           addRepos(targets);
+          return;
+        case "focus":
+          setFocus(targets);
           return;
         case "quit":
           shutdown();
@@ -834,7 +913,7 @@ export function superviseCommands(descriptors, opts = {}) {
       input,
       output: terminal ? output : undefined,
       terminal,
-      prompt: terminal ? paint(90, "dev> ") : "",
+      prompt: terminal ? paint(90, basePrompt()) : "",
       completer: (line) => {
         const tokens = line.split(/\s+/);
         const last = tokens[tokens.length - 1] ?? "";
