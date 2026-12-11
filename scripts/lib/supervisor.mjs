@@ -932,8 +932,12 @@ export function superviseCommands(descriptors, opts = {}) {
         NEEDS_TARGETS.has(action) &&
         targets.length === 0
       ) {
-        const pool = [...new Set([...names, ...poolFor(action)])];
-        const picked = await chooseRepos(pool, repoOpMessage(action, params));
+        // Só os do dev; repo de fora continua valendo pelo nome ("install mailer").
+        if (names.length === 0) {
+          warn(`Nenhum repo no dev. Use: ${action} ${["<repo...>", ...trailing].join(" ")}.`);
+          return;
+        }
+        const picked = await chooseRepos([...names], repoOpMessage(action, params));
         if (!picked?.length) {
           info("nada feito.");
           return;
@@ -1143,7 +1147,7 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         }
         case "status":
-          block("ls", printStatus);
+          block("Status dos Servidores", printStatus);
           return;
         case "add":
           addRepos(targets);

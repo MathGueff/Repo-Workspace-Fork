@@ -569,13 +569,13 @@ describe("superviseCommands: menu nos comandos que exigem repo", () => {
     await waitFor(() => /nada feito\./.test(out.read()));
     assert.equal(calls.at(-1)?.message, "Servidores para reiniciar");
 
-    // switch com branch e sem repo: menu com os do dev primeiro e os de fora.
-    answers.push(["zeta", "alpha"]);
+    // switch com branch e sem repo: menu só com os do dev (zeta fica de fora).
+    answers.push(["beta", "alpha"]);
     input.write("co main\n");
     await waitFor(() => opCalls.some((c) => c[0] === "checkout"));
-    assert.deepEqual(calls.at(-1)?.candidates, ["alpha", "beta", "zeta"]);
+    assert.deepEqual(calls.at(-1)?.candidates, ["alpha", "beta"]);
     assert.equal(calls.at(-1)?.message, "Repos para trocar para main");
-    assert.deepEqual(opCalls.find((c) => c[0] === "checkout"), ["checkout", "main", ["zeta", "alpha"]]);
+    assert.deepEqual(opCalls.find((c) => c[0] === "checkout"), ["checkout", "main", ["beta", "alpha"]]);
 
     // switch sem branch: nada de menu, só o uso.
     const before = calls.length;
@@ -826,7 +826,7 @@ describe("superviseCommands: remove", () => {
 
     input.write("ls\n");
     await waitFor(() => /Dica: adicione novos repositórios com add <repo>/.test(out.read()));
-    const ls = out.read().slice(out.read().lastIndexOf("── ls"));
+    const ls = out.read().slice(out.read().lastIndexOf("── Status dos Servidores"));
     assert.doesNotMatch(ls, /beta/);
 
     input.write("add beta\n");
