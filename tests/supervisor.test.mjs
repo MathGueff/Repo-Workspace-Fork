@@ -488,6 +488,50 @@ describe("superviseCommands: focus", () => {
   });
 });
 
+describe("superviseCommands: help", () => {
+  const run = async (openHelp, line) => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      openHelp,
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    input.write(`${line}\n`);
+    await waitFor(() => /ajuda aberta|── help/.test(out.read()));
+    input.write("q\n");
+    await done;
+    return out.read();
+  };
+
+  it("abre a janela e não imprime a tabela no terminal", async () => {
+    let calls = 0;
+    const text = await run(async () => {
+      calls += 1;
+      return true;
+    }, "help");
+    assert.equal(calls, 1);
+    assert.match(text, /ajuda aberta em outra janela/);
+    assert.doesNotMatch(text, /── help/);
+  });
+
+  it("cai para o terminal se a janela não abre, e help -i força o terminal", async () => {
+    assert.match(await run(async () => false, "help"), /── help[\s\S]*Comando +Alias/);
+    let calls = 0;
+    const forced = await run(async () => {
+      calls += 1;
+      return true;
+    }, "help -i");
+    assert.equal(calls, 0);
+    assert.match(forced, /── help/);
+  });
+});
+
 describe("reposWithDependencyChanges", () => {
   const git = (cwd, ...args) =>
     spawnSync("git", args, { cwd, encoding: "utf8" }).stdout.trim();

@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- `help` dentro do `yarn dev` abre a ajuda numa janela de console própria (Windows), dimensionada para a tabela; `help -i` mantém a ajuda no terminal, que também é o fallback quando a janela não abre.
 - `focus <repo...>` / `focus all` dentro do `yarn dev`: mostra só os logs dos repos escolhidos, mantendo os avisos ` DEV `; o prompt indica o foco e as últimas 100 linhas de cada repo oculto são reexibidas ao voltar ao foco.
 - Saída do supervisor do `dev` separada dos logs dos servidores: selo ` DEV ` com fundo, horário e ícone/cor por tipo (`▶` `✔` `⚠` `✖` `■`), linha inteira em vermelho quando um servidor cai e respostas de `ls` / `help` / `branches` / `pull` / `checkout` / `sync` entre réguas. Eventos de ciclo de vida (`parado`, `saiu`) passam a usar o selo em vez do prefixo do repo.
 - `add <repo...>` dentro do `yarn dev` / fase `dev` do `yarn setup`: sobe um repo que ficou fora da seleção sem reiniciar os outros; `add` sem repo lista os que estão fora.

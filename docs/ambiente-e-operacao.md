@@ -122,7 +122,7 @@ Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal.
 | `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (`add` sem repo lista os que estão fora; Tab completa) |
 | `focus <repo...>` (`f`) | mostra só os logs desses repos; `focus all` volta a mostrar todos e `focus` sozinho diz o que está em foco |
 | `q` (`quit`, `exit`) | para todos, igual ao Ctrl+C |
-| `help` | mostra a ajuda |
+| `help` (`h`, `?`) | abre a ajuda numa janela própria do Windows, já no tamanho da tabela (fecha com qualquer tecla); `help -i` mostra no próprio terminal. Fora do Windows, ou sem terminal interativo, mostra no terminal |
 
 `<repo>` aceita o nome, um prefixo único (`rs ux`), o número do `ls` (`rs 2`) ou `all`; dá para passar vários (`rs core mailer`). Tab completa comandos e nomes. Quando um servidor cai sozinho, o terminal avisa com o código de saída e a dica `rs <repo>`, e os outros continuam no ar.
 

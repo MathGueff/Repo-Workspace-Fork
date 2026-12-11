@@ -9,6 +9,7 @@ import {
   resolveDevCommand,
 } from "./dev.mjs";
 import { discoverWorkspaceRepos } from "./config.mjs";
+import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import {
   checkoutRepos,
   listBranches,
@@ -77,54 +78,7 @@ export const DEPENDENCY_FILES = [
   "deno.lock",
 ];
 
-/**
- * Linhas da ajuda: [comando, alias, parâmetros, descrição]. String solta é
- * título de seção.
- * @type {Array<string | [string, string, string, string]>}
- */
-const HELP_ROWS = [
-  "Servidores",
-  ["rs", "restart, r", "<repo...>", "reinicia o servidor"],
-  ["stop", "kill", "<repo...>", "para só esse servidor"],
-  ["start", "up", "<repo...>", "sobe de novo um servidor parado"],
-  ["ls", "status, ps", "", "status de cada servidor"],
-  ["add", "", "<repo...>", "sobe um repo que não estava na seleção"],
-  ["focus", "f", "<repo...> | all", "mostra só os logs desses repos (all volta tudo)"],
-  ["q", "quit, exit", "", "para todos (igual ao Ctrl+C)"],
-  "Repos",
-  ["install", "i", "<repo...>", "para, roda yarn e sobe de novo"],
-  ["pull", "", "[repo...]", "git pull --ff-only (sem repo = todos)"],
-  ["checkout", "co, switch", "<branch> <repo...>", "troca de branch"],
-  ["sync", "", "<branch> <repo...>", "fetch + troca de branch + pull"],
-  ["branches", "br, branch", "[repo...]", "branch atual de cada repo (sem repo = todos)"],
-  ["help", "h, ?", "", "mostra esta ajuda"],
-];
-
-/**
- * Ajuda em colunas alinhadas: Comando, Alias, Parâmetros, Descrição.
- * @returns {string}
- */
-export function formatHelp() {
-  const header = ["Comando", "Alias", "Parâmetros", "Descrição"];
-  const rows = HELP_ROWS.filter((r) => Array.isArray(r));
-  const widths = [0, 1, 2].map((i) =>
-    Math.max(header[i].length, ...rows.map((r) => r[i].length)),
-  );
-  const line = (cols) =>
-    `  ${cols
-      .map((c, i) => (i < 3 ? (c || "—").padEnd(widths[i]) : c))
-      .join("   ")}`.trimEnd();
-
-  const out = [line(header)];
-  for (const row of HELP_ROWS) {
-    if (typeof row === "string") out.push("", `${row}:`);
-    else out.push(line(row));
-  }
-  out.push("", "<repo> aceita nome, prefixo único, número do `ls` ou `all`.");
-  return out.join("\n");
-}
-
-export const HELP_TEXT = formatHelp();
+export { HELP_TEXT, formatHelp } from "./dev-help.mjs";
 
 /**
  * @param {string} line
@@ -330,6 +284,7 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   handleProcessSignals?: boolean,
  *   killTimeoutMs?: number,
  *   now?: () => Date,
+ *   openHelp?: (() => Promise<boolean>) | null,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
  * }} [opts]
@@ -347,6 +302,13 @@ export function superviseCommands(descriptors, opts = {}) {
   const ops = opts.ops ?? null;
   const catalog = opts.catalog ?? null;
   const now = opts.now ?? (() => new Date());
+  /** Abre a ajuda fora do terminal; `null` = sempre inline. */
+  const openHelp =
+    opts.openHelp !== undefined
+      ? opts.openHelp
+      : terminal && process.platform === "win32"
+        ? () => openHelpWindow()
+        : null;
 
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
 
@@ -799,11 +761,25 @@ export function superviseCommands(descriptors, opts = {}) {
         case "unknown":
           warn(`Comando desconhecido: ${raw}. Digite "help".`);
           return;
-        case "help":
-          block("help", () =>
-            HELP_TEXT.split("\n").forEach((l, i) => print(i === 0 ? paint(1, l) : l)),
+        case "help": {
+          const inline = () =>
+            block("help", () =>
+              HELP_TEXT.split("\n").forEach((l, i) => print(i === 0 ? paint(1, l) : l)),
+            );
+          // "help -i" força a ajuda no próprio terminal.
+          if (!openHelp || targets.includes("-i")) {
+            inline();
+            return;
+          }
+          openHelp().then(
+            (opened) => {
+              if (opened) info('ajuda aberta em outra janela ("help -i" mostra aqui).');
+              else inline();
+            },
+            () => inline(),
           );
           return;
+        }
         case "status": {
           block("ls", () => {
             printStatus();
