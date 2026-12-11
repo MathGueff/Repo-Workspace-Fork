@@ -1,0 +1,867 @@
+import path from "node:path";
+import readline from "node:readline";
+import { spawn, spawnSync } from "node:child_process";
+import { buildParallelCommands } from "./run.mjs";
+import { ROOT } from "./root.mjs";
+import {
+  ensureDenoAvailable,
+  reposNeedingYarnInstall,
+  resolveDevCommand,
+} from "./dev.mjs";
+import { discoverWorkspaceRepos } from "./config.mjs";
+import {
+  checkoutRepos,
+  listBranches,
+  pullRepos,
+  runGit,
+  syncRepos,
+} from "./git.mjs";
+
+/**
+ * Supervisor do `yarn dev`: sobe cada repo como processo próprio, com saída
+ * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
+ * (`rs core`, `stop core`, `start core`, `ls`, `q`) para mexer em um servidor
+ * sem derrubar os outros. Também roda `install`, `pull`, `checkout`, `sync` e
+ * `branches` nos repos do dev sem sair dele, e `add` sobe repos que ficaram de
+ * fora da seleção. Ctrl+C (ou `q`) para todos e resolve com
+ * `{ interrupted: true }`.
+ */
+
+const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
+
+const COMMAND_ALIASES = {
+  rs: "restart",
+  r: "restart",
+  restart: "restart",
+  stop: "stop",
+  kill: "stop",
+  start: "start",
+  up: "start",
+  ls: "status",
+  ps: "status",
+  status: "status",
+  h: "help",
+  "?": "help",
+  help: "help",
+  q: "quit",
+  quit: "quit",
+  exit: "quit",
+  install: "install",
+  i: "install",
+  pull: "pull",
+  checkout: "checkout",
+  co: "checkout",
+  switch: "checkout",
+  sync: "sync",
+  branches: "branches",
+  branch: "branches",
+  br: "branches",
+  add: "add",
+};
+
+const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
+
+/** Operações que não podem rodar duas ao mesmo tempo. */
+const REPO_OPS = new Set(["install", "pull", "checkout", "sync"]);
+
+/** Ações cujo primeiro argumento é a branch, não um repo. */
+const ACTIONS_WITH_BRANCH = new Set(["checkout", "sync"]);
+
+/** Arquivos que, se mudarem num pull/checkout, pedem `install`. */
+export const DEPENDENCY_FILES = [
+  "package.json",
+  "yarn.lock",
+  "deno.json",
+  "deno.lock",
+];
+
+export const HELP_TEXT = [
+  "Servidores:",
+  "  rs <repo...>                 reinicia (alias: restart, r)",
+  "  stop <repo...>               para só esse servidor (alias: kill)",
+  "  start <repo...>              sobe de novo um servidor parado (alias: up)",
+  "  ls                           status de cada servidor (alias: status, ps)",
+  "  add <repo...>                sobe um repo que não estava na seleção",
+  "  q                            para todos (igual ao Ctrl+C)",
+  "Repos:",
+  "  install <repo...>            para, roda yarn e sobe de novo (alias: i)",
+  "  pull [repo...]               git pull --ff-only (sem repo = todos)",
+  "  checkout <branch> <repo...>  troca de branch (alias: co, switch)",
+  "  sync <branch> <repo...>      fetch + troca de branch + pull",
+  "  branches [repo...]           branch atual de cada repo (alias: br)",
+  "  help                         mostra esta ajuda",
+  "<repo> aceita nome, prefixo único, número do `ls` ou `all`.",
+  "Pull/checkout não reiniciam o servidor: o watch do próprio repo recarrega.",
+].join("\n");
+
+/**
+ * @param {string} line
+ * @returns {{ action: string, targets: string[], raw?: string }}
+ *   action: restart | stop | start | status | help | quit | empty | unknown
+ */
+export function parseControlCommand(line) {
+  const tokens = String(line).trim().split(/\s+/).filter(Boolean);
+  if (tokens.length === 0) return { action: "empty", targets: [] };
+  const [head, ...targets] = tokens;
+  const action = COMMAND_ALIASES[head.toLowerCase()];
+  if (!action) return { action: "unknown", targets, raw: head };
+  return { action, targets };
+}
+
+/**
+ * Resolve alvos digitados (nome, prefixo único, número 1-based, `all`/`*`).
+ *
+ * @param {string[]} targets
+ * @param {string[]} names
+ * @returns {{ matched: string[], errors: string[] }}
+ */
+export function resolveTargets(targets, names) {
+  const matched = [];
+  const errors = [];
+  const add = (name) => {
+    if (!matched.includes(name)) matched.push(name);
+  };
+
+  for (const target of targets) {
+    const t = target.toLowerCase();
+    if (t === "all" || t === "*") {
+      names.forEach(add);
+      continue;
+    }
+    if (/^\d+$/.test(t)) {
+      const name = names[Number(t) - 1];
+      if (name) add(name);
+      else errors.push(`Número fora da lista: ${target}`);
+      continue;
+    }
+    const exact = names.find((n) => n.toLowerCase() === t);
+    if (exact) {
+      add(exact);
+      continue;
+    }
+    const byPrefix = names.filter((n) => n.toLowerCase().startsWith(t));
+    if (byPrefix.length === 1) add(byPrefix[0]);
+    else if (byPrefix.length > 1) {
+      errors.push(`"${target}" é ambíguo: ${byPrefix.join(", ")}`);
+    } else {
+      errors.push(`Repo desconhecido: ${target}`);
+    }
+  }
+
+  return { matched, errors };
+}
+
+/** CSI que mexe em cursor/tela (tudo menos SGR `m`, que é cor). */
+const CURSOR_CSI = /\x1b\[[0-9;?]*[A-Za-ln-z@`]/g;
+/** OSC (ex.: título da janela), terminado por BEL ou ESC \\. */
+const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * Deixa a linha segura para ganhar prefixo: remove códigos que movem o cursor
+ * ou limpam a linha (o yarn abre cada linha com `ESC[2K ESC[1G`, que apagaria
+ * o `[repo]`) e, com `\r` no meio (barra de progresso), fica com o último
+ * trecho não vazio, que é o que o terminal mostraria. Cores são mantidas.
+ *
+ * @param {string} line
+ * @returns {string}
+ */
+export function sanitizeLine(line) {
+  const cleaned = line.replace(OSC, "").replace(CURSOR_CSI, "");
+  if (!cleaned.includes("\r")) return cleaned;
+  const segments = cleaned.split("\r").filter((seg) => seg.length > 0);
+  return segments[segments.length - 1] ?? "";
+}
+
+/**
+ * Junta chunks em linhas completas (tolerante a CRLF).
+ *
+ * @param {(line: string) => void} onLine
+ * @returns {{ push: (chunk: Buffer | string) => void, flush: () => void }}
+ */
+export function createLineSplitter(onLine) {
+  let pending = "";
+  return {
+    push(chunk) {
+      pending += chunk.toString();
+      const parts = pending.split("\n");
+      pending = parts.pop() ?? "";
+      for (const part of parts) onLine(sanitizeLine(part.replace(/\r$/, "")));
+    },
+    flush() {
+      if (pending.length > 0) onLine(sanitizeLine(pending.replace(/\r$/, "")));
+      pending = "";
+    },
+  };
+}
+
+/**
+ * Mata o processo e toda a árvore dele (cmd → yarn → node no Windows).
+ *
+ * @param {number} pid
+ * @param {{ force?: boolean, sync?: boolean }} [opts]
+ */
+export function killProcessTree(pid, { force = false, sync = false } = {}) {
+  if (!pid) return;
+  if (process.platform === "win32") {
+    const args = ["/pid", String(pid), "/T", "/F"];
+    const options = { stdio: "ignore", windowsHide: true };
+    if (sync) spawnSync("taskkill", args, options);
+    else spawn("taskkill", args, options).on("error", () => {});
+    return;
+  }
+  const signal = force ? "SIGKILL" : "SIGTERM";
+  try {
+    process.kill(-pid, signal);
+  } catch {
+    try {
+      process.kill(pid, signal);
+    } catch {
+      /* já morreu */
+    }
+  }
+}
+
+/**
+ * @param {Array<{ name: string, command: string, cwd: string, env: NodeJS.ProcessEnv }>} descriptors
+ * @param {{
+ *   input?: NodeJS.ReadableStream & { isTTY?: boolean },
+ *   output?: NodeJS.WritableStream & { isTTY?: boolean },
+ *   terminal?: boolean,
+ *   exitWhenAllStopped?: boolean,
+ *   color?: boolean,
+ *   handleProcessSignals?: boolean,
+ *   killTimeoutMs?: number,
+ *   ops?: RepoOps,
+ *   catalog?: DevCatalog,
+ * }} [opts]
+ * @returns {Promise<{ interrupted: boolean, repos: string[] }>}
+ *   `repos`: os repos supervisionados ao fim, incluindo os do `add`.
+ */
+export function superviseCommands(descriptors, opts = {}) {
+  const input = opts.input ?? process.stdin;
+  const output = opts.output ?? process.stdout;
+  const terminal = opts.terminal ?? Boolean(input.isTTY && output.isTTY);
+  const exitWhenAllStopped = opts.exitWhenAllStopped ?? !input.isTTY;
+  const color = opts.color ?? Boolean(output.isTTY);
+  const handleProcessSignals = opts.handleProcessSignals ?? true;
+  const killTimeoutMs = opts.killTimeoutMs ?? 5000;
+  const ops = opts.ops ?? null;
+  const catalog = opts.catalog ?? null;
+
+  const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
+
+  /** @type {string[]} */
+  const names = [];
+  /** @type {any[]} */
+  const procs = [];
+  const byName = new Map();
+  const nameWidth = () => Math.max(0, ...names.map((n) => n.length));
+
+  const addProc = (d) => {
+    const i = procs.length;
+    const proc = {
+      ...d,
+      env:
+        color && d.env.FORCE_COLOR === undefined
+          ? { ...d.env, FORCE_COLOR: "1" }
+          : d.env,
+      prefix: paint(ANSI_COLORS[i % ANSI_COLORS.length], `[${d.name}]`),
+      /** @type {import("node:child_process").ChildProcess | null} */
+      child: null,
+      status: "stopped",
+      lastExit: /** @type {string | null} */ (null),
+      restartAfterStop: false,
+      stopRequested: false,
+      busy: false,
+      /** @type {Array<() => void>} */
+      waiters: [],
+    };
+    procs.push(proc);
+    names.push(proc.name);
+    byName.set(proc.name, proc);
+    return proc;
+  };
+  descriptors.forEach(addProc);
+
+  /** Repos do catálogo que ainda não estão no dev. */
+  const addable = () =>
+    catalog ? catalog.available().filter((n) => !byName.has(n)) : [];
+
+  return new Promise((resolve) => {
+    let finished = false;
+    let shuttingDown = false;
+    /** @type {string | null} */
+    let opRunning = null;
+    /** @type {Set<import("node:child_process").ChildProcess>} */
+    const tasks = new Set();
+    /** @type {readline.Interface | null} */
+    let rl = null;
+
+    const print = (text) => {
+      if (rl && terminal) {
+        readline.clearLine(output, 0);
+        readline.cursorTo(output, 0);
+        output.write(`${text}\n`);
+        rl.prompt(true);
+      } else {
+        output.write(`${text}\n`);
+      }
+    };
+    const info = (text) => print(paint(90, `[repos] ${text}`));
+
+    const start = (proc) => {
+      if (proc.child) {
+        info(`${proc.name} já está rodando (pid ${proc.child.pid}).`);
+        return;
+      }
+      proc.stopRequested = false;
+      proc.lastExit = null;
+      const child = spawn(proc.command, {
+        cwd: proc.cwd,
+        env: proc.env,
+        shell: true,
+        stdio: ["ignore", "pipe", "pipe"],
+        windowsHide: true,
+        detached: process.platform !== "win32",
+      });
+      proc.child = child;
+      proc.status = "running";
+
+      const emit = (line) => print(`${proc.prefix} ${line}`);
+      const out = createLineSplitter(emit);
+      const err = createLineSplitter(emit);
+      child.stdout?.on("data", (c) => out.push(c));
+      child.stderr?.on("data", (c) => err.push(c));
+      child.on("error", (e) => {
+        emit(`falha ao iniciar: ${e.message}`);
+      });
+      child.on("close", (code, signal) => {
+        out.flush();
+        err.flush();
+        proc.child = null;
+        proc.status = "stopped";
+        proc.lastExit = signal ? `sinal ${signal}` : `código ${code ?? "?"}`;
+
+        if (proc.stopRequested) {
+          emit(paint(90, "parado."));
+        } else if (!shuttingDown) {
+          emit(
+            paint(
+              31,
+              `saiu (${proc.lastExit}). Digite "rs ${proc.name}" para reiniciar.`,
+            ),
+          );
+        }
+
+        const waiters = proc.waiters.splice(0);
+        waiters.forEach((w) => w());
+
+        if (proc.restartAfterStop && !shuttingDown) {
+          proc.restartAfterStop = false;
+          start(proc);
+          return;
+        }
+        proc.restartAfterStop = false;
+
+        if (
+          exitWhenAllStopped &&
+          !shuttingDown &&
+          procs.every((p) => !p.child)
+        ) {
+          finish(false);
+        }
+      });
+    };
+
+    /** @returns {Promise<void>} */
+    const stop = (proc, { force = false } = {}) => {
+      if (!proc.child) return Promise.resolve();
+      const pid = proc.child.pid;
+      proc.stopRequested = true;
+      proc.status = "stopping";
+      const done = new Promise((r) => proc.waiters.push(r));
+      killProcessTree(pid, { force });
+      if (process.platform !== "win32" && !force) {
+        const timer = setTimeout(
+          () => killProcessTree(pid, { force: true }),
+          killTimeoutMs,
+        );
+        done.then(() => clearTimeout(timer));
+      }
+      return done;
+    };
+
+    const restart = (proc) => {
+      if (!proc.child) {
+        start(proc);
+        return;
+      }
+      proc.restartAfterStop = true;
+      stop(proc);
+    };
+
+    /**
+     * Roda um comando avulso (ex.: yarn) no repo, com saída prefixada.
+     * @returns {Promise<number>} exit code
+     */
+    const runTask = (proc, command) =>
+      new Promise((done) => {
+        const child = spawn(command, {
+          cwd: proc.cwd,
+          env: proc.env,
+          shell: true,
+          stdio: ["ignore", "pipe", "pipe"],
+          windowsHide: true,
+          detached: process.platform !== "win32",
+        });
+        tasks.add(child);
+        const emit = (line) => print(`${proc.prefix} ${line}`);
+        const out = createLineSplitter(emit);
+        const err = createLineSplitter(emit);
+        child.stdout?.on("data", (c) => out.push(c));
+        child.stderr?.on("data", (c) => err.push(c));
+        child.on("error", (e) => emit(`falha ao iniciar ${command}: ${e.message}`));
+        child.on("close", (code) => {
+          out.flush();
+          err.flush();
+          tasks.delete(child);
+          done(code ?? 1);
+        });
+      });
+
+    const install = async (proc) => {
+      const command = ops?.installCommand(proc.name) ?? null;
+      if (!command) {
+        info(`${proc.name}: sem package.json (Deno?), pulando install.`);
+        return;
+      }
+      proc.busy = true;
+      try {
+        const wasRunning = Boolean(proc.child);
+        if (wasRunning) {
+          info(`parando ${proc.name} para instalar…`);
+          await stop(proc);
+        }
+        if (shuttingDown) return;
+        info(`${proc.name}: ${command}`);
+        const code = await runTask(proc, command);
+        if (shuttingDown) return;
+        if (code !== 0) {
+          info(
+            `${proc.name}: ${command} falhou (código ${code}). Servidor ficou parado; "start ${proc.name}" sobe mesmo assim.`,
+          );
+          return;
+        }
+        info(`${proc.name}: dependências instaladas.`);
+        if (wasRunning) start(proc);
+      } finally {
+        proc.busy = false;
+      }
+    };
+
+    /** Dá um tick para o aviso aparecer antes de uma operação síncrona de git. */
+    const yieldToOutput = () => new Promise((r) => setTimeout(r, 0));
+
+    const hintDependencyChanges = (changed) => {
+      if (!changed?.length) return;
+      info(
+        `dependências mudaram em ${changed.join(", ")}: rode "install ${changed.join(" ")}" (para, instala e sobe de novo).`,
+      );
+    };
+
+    /**
+     * @param {string} action
+     * @param {string[]} args
+     */
+    const runRepoOp = async (action, args) => {
+      if (!ops) {
+        info(`"${action}" não está disponível aqui.`);
+        return;
+      }
+      if (opRunning) {
+        info(`Aguarde: ${opRunning} em andamento.`);
+        return;
+      }
+
+      let branch = null;
+      let targets = args;
+      if (ACTIONS_WITH_BRANCH.has(action)) {
+        [branch, ...targets] = args;
+        if (!branch || targets.length === 0) {
+          info(`Uso: ${action} <branch> <repo...> (ou "all").`);
+          return;
+        }
+      } else if (targets.length === 0) {
+        if (action === "install") {
+          info('Uso: install <repo...> (ou "all").');
+          return;
+        }
+        targets = ["all"];
+      }
+
+      const { matched, errors } = resolveTargets(targets, names);
+      errors.forEach((e) => info(e));
+      if (matched.length === 0) return;
+
+      const busy = matched.filter((n) => byName.get(n)?.busy);
+      if (busy.length) {
+        info(`Ocupado: ${busy.join(", ")}.`);
+        return;
+      }
+
+      opRunning = `${action} ${matched.join(" ")}`;
+      try {
+        if (action === "install") {
+          for (const name of matched) {
+            if (shuttingDown) break;
+            const proc = byName.get(name);
+            if (proc) await install(proc);
+          }
+          return;
+        }
+
+        info(`${opRunning}…`);
+        await yieldToOutput();
+        const log = (line) => print(line === "" ? "" : `  ${line}`);
+        let result;
+        if (action === "pull") result = ops.pull(matched, log);
+        else if (action === "checkout") result = ops.checkout(branch, matched, log);
+        else if (action === "sync") result = ops.sync(branch, matched, log);
+        hintDependencyChanges(result?.depsChanged);
+      } catch (e) {
+        info(`${action} falhou: ${e instanceof Error ? e.message : String(e)}`);
+      } finally {
+        opRunning = null;
+      }
+    };
+
+    const addRepos = (targets) => {
+      if (shuttingDown) return;
+      if (!catalog) {
+        info('"add" não está disponível aqui.');
+        return;
+      }
+      const candidates = addable();
+      if (targets.length === 0) {
+        info(
+          candidates.length
+            ? `Uso: add <repo...>. Fora do dev: ${candidates.join(", ")}`
+            : "Todos os repos com dev já estão rodando.",
+        );
+        return;
+      }
+      const already = targets.filter((t) => byName.has(t));
+      already.forEach((n) => info(`${n} já está no dev (use "start ${n}" se estiver parado).`));
+      const { matched, errors } = resolveTargets(
+        targets.filter((t) => !byName.has(t)),
+        candidates,
+      );
+      errors.forEach((e) => info(e));
+      for (const name of matched) {
+        const d = catalog.describe(name);
+        if ("error" in d) {
+          info(`${name}: ${d.error}`);
+          continue;
+        }
+        info(`adicionando ${name}…`);
+        start(addProc(d));
+      }
+    };
+
+    const printStatus = () => {
+      procs.forEach((p, i) => {
+        const state =
+          p.status === "running"
+            ? paint(32, `rodando  pid ${p.child?.pid}`)
+            : p.status === "stopping"
+              ? paint(33, "parando…")
+              : paint(31, `parado${p.lastExit ? ` (${p.lastExit})` : ""}`);
+        const extra = p.busy ? paint(33, "  (install em andamento)") : "";
+        print(
+          `  ${String(i + 1).padStart(2)}. ${p.name.padEnd(nameWidth())}  ${state}${extra}`,
+        );
+      });
+    };
+
+    const shutdown = async () => {
+      if (shuttingDown) {
+        info("forçando encerramento…");
+        procs.forEach((p) => p.child && killProcessTree(p.child.pid, { force: true }));
+        return;
+      }
+      shuttingDown = true;
+      info("parando todos os servidores…");
+      tasks.forEach((t) => killProcessTree(t.pid));
+      await Promise.all(procs.map((p) => stop(p)));
+      finish(true);
+    };
+
+    const handleLine = (line) => {
+      const { action, targets, raw } = parseControlCommand(line);
+      switch (action) {
+        case "empty":
+          return;
+        case "unknown":
+          info(`Comando desconhecido: ${raw}. Digite "help".`);
+          return;
+        case "help":
+          HELP_TEXT.split("\n").forEach((l) => print(l));
+          return;
+        case "status": {
+          printStatus();
+          const rest = addable();
+          if (rest.length) print(paint(90, `  fora do dev (use "add"): ${rest.join(", ")}`));
+          return;
+        }
+        case "add":
+          addRepos(targets);
+          return;
+        case "quit":
+          shutdown();
+          return;
+        case "branches":
+          if (!ops) info('"branches" não está disponível aqui.');
+          else {
+            const { matched, errors } = resolveTargets(
+              targets.length ? targets : ["all"],
+              names,
+            );
+            errors.forEach((e) => info(e));
+            if (matched.length) {
+              ops.branches(matched, (l) => print(`  ${l}`));
+            }
+          }
+          return;
+        default:
+          break;
+      }
+      if (REPO_OPS.has(action)) {
+        if (!shuttingDown) runRepoOp(action, targets);
+        return;
+      }
+      if (!ACTIONS_WITH_TARGETS.has(action)) return;
+      if (shuttingDown) return;
+      if (targets.length === 0) {
+        info(`Informe o repo: ${line.trim()} <repo> (ou "all").`);
+        return;
+      }
+      const { matched, errors } = resolveTargets(targets, names);
+      errors.forEach((e) => info(e));
+      for (const name of matched) {
+        const proc = byName.get(name);
+        if (!proc) continue;
+        if (proc.busy) {
+          info(`${name}: install em andamento, aguarde.`);
+          continue;
+        }
+        if (action === "start") start(proc);
+        else if (action === "restart") {
+          info(`reiniciando ${name}…`);
+          restart(proc);
+        } else if (action === "stop") {
+          if (!proc.child) info(`${name} já está parado.`);
+          else {
+            info(`parando ${name}…`);
+            stop(proc);
+          }
+        }
+      }
+    };
+
+    const onSignal = () => {
+      shutdown();
+    };
+    const onExit = () => {
+      procs.forEach(
+        (p) => p.child && killProcessTree(p.child.pid, { force: true, sync: true }),
+      );
+      tasks.forEach((t) => killProcessTree(t.pid, { force: true, sync: true }));
+    };
+
+    const finish = (interrupted) => {
+      if (finished) return;
+      finished = true;
+      if (handleProcessSignals) {
+        process.off("SIGINT", onSignal);
+        process.off("SIGTERM", onSignal);
+        if (process.platform === "win32") process.off("SIGBREAK", onSignal);
+      }
+      process.off("exit", onExit);
+      if (rl) {
+        const current = rl;
+        rl = null;
+        current.close();
+      }
+      if (terminal) output.write("\n");
+      resolve({ interrupted, repos: [...names] });
+    };
+
+    if (handleProcessSignals) {
+      process.on("SIGINT", onSignal);
+      process.on("SIGTERM", onSignal);
+      if (process.platform === "win32") process.on("SIGBREAK", onSignal);
+    }
+    process.on("exit", onExit);
+
+    rl = readline.createInterface({
+      input,
+      output: terminal ? output : undefined,
+      terminal,
+      prompt: terminal ? paint(90, "dev> ") : "",
+      completer: (line) => {
+        const tokens = line.split(/\s+/);
+        const last = tokens[tokens.length - 1] ?? "";
+        const pool =
+          tokens.length <= 1
+            ? Object.keys(COMMAND_ALIASES)
+            : COMMAND_ALIASES[tokens[0].toLowerCase()] === "add"
+              ? addable()
+              : [...names, "all"];
+        const hits = pool.filter((c) => c.startsWith(last));
+        return [hits.length ? hits : pool, last];
+      },
+    });
+    rl.on("line", handleLine);
+    // Em modo terminal o stdin fica raw: o Ctrl+C chega aqui como tecla e não
+    // como sinal no console, então os filhos só morrem quando o supervisor mata.
+    rl.on("SIGINT", onSignal);
+    rl.on("close", () => {
+      // Ctrl+D / fim do stdin num TTY: trata como "q". Sem TTY (stdin fechado
+      // de cara, ex.: task sem terminal) os servidores seguem rodando.
+      if (!finished && terminal) shutdown();
+    });
+
+    procs.forEach((p) => start(p));
+    if (terminal) {
+      info(
+        'Servidores subindo. "rs <repo>" reinicia um, "stop <repo>" para um, "ls" mostra status, "add <repo>" sobe outro; também dá para "install", "pull" e "checkout". "help" lista tudo. Ctrl+C para todos.',
+      );
+    }
+  });
+}
+
+/**
+ * @typedef {{ okCount: number, errorCount: number, skippedCount: number, depsChanged?: string[] }} RepoOpResult
+ * @typedef {{
+ *   installCommand: (repo: string) => string | null,
+ *   branches: (repos: string[], log: (line: string) => void) => unknown,
+ *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
+ *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
+ *   sync: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
+ * }} RepoOps
+ */
+
+/**
+ * @typedef {{
+ *   available: () => string[],
+ *   describe: (repo: string) => { name: string, command: string, cwd: string, env: NodeJS.ProcessEnv } | { error: string },
+ * }} DevCatalog
+ */
+
+/**
+ * Repos do workspace que o `add` pode subir, com o mesmo comando e versão de
+ * Node que teriam na seleção inicial.
+ *
+ * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[] }} config
+ * @param {string} [root]
+ * @returns {DevCatalog}
+ */
+export function buildDevCatalog(config, root = ROOT) {
+  return {
+    available: () =>
+      discoverWorkspaceRepos(config, root).filter(
+        (repo) => resolveDevCommand(repo, root) !== null,
+      ),
+    describe: (repo) => {
+      const command = resolveDevCommand(repo, root);
+      if (!command) return { error: "sem script yarn dev ou deno task dev." };
+      if (command.startsWith("deno ")) {
+        try {
+          ensureDenoAvailable();
+        } catch (e) {
+          return { error: e instanceof Error ? e.message : String(e) };
+        }
+      }
+      return buildParallelCommands([{ repo, command }], config, root)[0];
+    },
+  };
+}
+
+/**
+ * @param {string} repoPath
+ * @returns {string | null}
+ */
+function headOf(repoPath) {
+  const r = runGit(repoPath, ["rev-parse", "HEAD"]);
+  return r.exitCode === 0 ? r.text : null;
+}
+
+/**
+ * Repos cujo HEAD mudou e em que algum arquivo de dependência mudou junto.
+ *
+ * @param {Map<string, string | null>} before
+ * @param {string} root
+ * @returns {string[]}
+ */
+export function reposWithDependencyChanges(before, root) {
+  const changed = [];
+  for (const [name, from] of before) {
+    const repoPath = path.join(root, name);
+    const to = headOf(repoPath);
+    if (!from || !to || from === to) continue;
+    const diff = runGit(repoPath, [
+      "diff",
+      "--name-only",
+      from,
+      to,
+      "--",
+      ...DEPENDENCY_FILES,
+    ]);
+    if (diff.exitCode === 0 && diff.text !== "") changed.push(name);
+  }
+  return changed;
+}
+
+/**
+ * Operações de repo que o supervisor expõe, ligadas à raiz e ao git.
+ *
+ * @param {string} root
+ * @returns {RepoOps}
+ */
+export function buildRepoOps(root = ROOT) {
+  /** @param {string[]} repos @param {() => RepoOpResult} fn */
+  const trackDeps = (repos, fn) => {
+    const before = new Map(repos.map((n) => [n, headOf(path.join(root, n))]));
+    const result = fn();
+    return { ...result, depsChanged: reposWithDependencyChanges(before, root) };
+  };
+  return {
+    installCommand: (repo) =>
+      reposNeedingYarnInstall([repo], root).length > 0 ? "yarn" : null,
+    branches: (repos, log) => listBranches({ repos, reposRoot: root, log }),
+    pull: (repos, log) =>
+      trackDeps(repos, () => pullRepos({ repos, reposRoot: root, log })),
+    checkout: (branch, repos, log) =>
+      trackDeps(repos, () =>
+        checkoutRepos({ branch, repos, reposRoot: root, log }),
+      ),
+    sync: (branch, repos, log) =>
+      trackDeps(repos, () => syncRepos({ branch, repos, reposRoot: root, log })),
+  };
+}
+
+/**
+ * @param {Array<{ repo: string, command: string }>} entries
+ * @param {{ nodeVersionByRepo: Record<string, string> }} config
+ * @param {string} [root]
+ * @param {Parameters<typeof superviseCommands>[1]} [opts]
+ * @returns {Promise<{ interrupted: boolean, repos: string[] }>}
+ */
+export function runDevSupervised(entries, config, root = ROOT, opts = {}) {
+  const descriptors = buildParallelCommands(entries, config, root);
+  return superviseCommands(descriptors, {
+    ops: buildRepoOps(root),
+    catalog: buildDevCatalog(config, root),
+    ...opts,
+  });
+}

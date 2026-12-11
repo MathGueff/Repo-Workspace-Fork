@@ -1,0 +1,428 @@
+import { describe, it } from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { PassThrough, Writable } from "node:stream";
+import { fileURLToPath } from "node:url";
+import {
+  createLineSplitter,
+  parseControlCommand,
+  reposWithDependencyChanges,
+  resolveTargets,
+  sanitizeLine,
+  superviseCommands,
+} from "../scripts/lib/supervisor.mjs";
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const fixture = path.join(here, "fixtures", "fake-dev-server.mjs");
+
+describe("parseControlCommand", () => {
+  it("normaliza aliases e separa alvos", () => {
+    assert.deepEqual(parseControlCommand("rs core web"), {
+      action: "restart",
+      targets: ["core", "web"],
+    });
+    assert.equal(parseControlCommand("  STOP core ").action, "stop");
+    assert.equal(parseControlCommand("up core").action, "start");
+    assert.equal(parseControlCommand("ls").action, "status");
+    assert.equal(parseControlCommand("q").action, "quit");
+    assert.equal(parseControlCommand("i core").action, "install");
+    assert.equal(parseControlCommand("pull").action, "pull");
+    assert.deepEqual(parseControlCommand("co main core"), {
+      action: "checkout",
+      targets: ["main", "core"],
+    });
+    assert.equal(parseControlCommand("switch main core").action, "checkout");
+    assert.equal(parseControlCommand("sync main all").action, "sync");
+    assert.equal(parseControlCommand("br").action, "branches");
+  });
+
+  it("marca linha vazia e comando desconhecido", () => {
+    assert.equal(parseControlCommand("   ").action, "empty");
+    assert.deepEqual(parseControlCommand("deploy core"), {
+      action: "unknown",
+      targets: ["core"],
+      raw: "deploy",
+    });
+  });
+});
+
+describe("resolveTargets", () => {
+  const names = ["core", "indiky-server", "indiky-shorten", "uxvision-web"];
+
+  it("aceita nome exato, prefixo único, número e all", () => {
+    assert.deepEqual(resolveTargets(["core"], names).matched, ["core"]);
+    assert.deepEqual(resolveTargets(["ux"], names).matched, ["uxvision-web"]);
+    assert.deepEqual(resolveTargets(["2"], names).matched, ["indiky-server"]);
+    assert.deepEqual(resolveTargets(["all"], names).matched, names);
+  });
+
+  it("recusa prefixo ambíguo, número fora da lista e nome desconhecido", () => {
+    const { matched, errors } = resolveTargets(["indiky", "9", "nope"], names);
+    assert.deepEqual(matched, []);
+    assert.equal(errors.length, 3);
+    assert.match(errors[0], /ambíguo/);
+  });
+
+  it("não duplica alvos repetidos", () => {
+    assert.deepEqual(resolveTargets(["core", "1"], names).matched, ["core"]);
+  });
+});
+
+describe("sanitizeLine", () => {
+  it("tira o clear-line + cursor do yarn e mantém as cores", () => {
+    const raw =
+      "\x1b[2K\x1b[1G\x1b[33mwarning\x1b[39m ..\\package.json: No license field";
+    assert.equal(
+      sanitizeLine(raw),
+      "\x1b[33mwarning\x1b[39m ..\\package.json: No license field",
+    );
+    assert.equal(sanitizeLine("\x1b[2K\x1b[1G$ tsnd source/main.ts"), "$ tsnd source/main.ts");
+  });
+
+  it("com \\r no meio fica com o último trecho visível", () => {
+    assert.equal(sanitizeLine("[1/5] 10%\r[1/5] 50%\r[1/5] done"), "[1/5] done");
+    assert.equal(sanitizeLine("texto\r"), "texto");
+  });
+
+  it("remove OSC de título e não mexe em linha comum", () => {
+    assert.equal(sanitizeLine("\x1b]0;yarn\x07ok"), "ok");
+    assert.equal(sanitizeLine("[INFO] ts-node-dev"), "[INFO] ts-node-dev");
+  });
+});
+
+describe("createLineSplitter", () => {
+  it("junta chunks quebrados e remove CR", () => {
+    const lines = [];
+    const s = createLineSplitter((l) => lines.push(l));
+    s.push("ab");
+    s.push("c\r\nde");
+    s.push("f\n");
+    s.push("tail");
+    s.flush();
+    assert.deepEqual(lines, ["abc", "def", "tail"]);
+  });
+});
+
+function captureOutput() {
+  let text = "";
+  const stream = new Writable({
+    write(chunk, _enc, cb) {
+      text += chunk.toString();
+      cb();
+    },
+  });
+  return { stream, read: () => text };
+}
+
+async function waitFor(predicate, timeoutMs = 15000) {
+  const startedAt = Date.now();
+  while (!predicate()) {
+    if (Date.now() - startedAt > timeoutMs) {
+      throw new Error("timeout esperando condição");
+    }
+    await new Promise((r) => setTimeout(r, 50));
+  }
+}
+
+function isAlive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function descriptor(name, args = "") {
+  return {
+    name,
+    command: `"${process.execPath}" "${fixture}" ${args}`.trim(),
+    cwd: here,
+    env: { ...process.env, FAKE_NAME: name },
+  };
+}
+
+const pidsOf = (text, name) =>
+  [...text.matchAll(new RegExp(`up ${name} pid=(\\d+)`, "g"))].map((m) =>
+    Number(m[1]),
+  );
+
+describe("superviseCommands", () => {
+  it("para e sobe um servidor sem derrubar o outro; q para todos", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha"), descriptor("beta")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+    });
+
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+    const [alpha1] = pidsOf(out.read(), "alpha");
+    const [beta] = pidsOf(out.read(), "beta");
+
+    input.write("stop alpha\n");
+    await waitFor(() => /\[alpha\] parado\./.test(out.read()));
+    await waitFor(() => !isAlive(alpha1));
+    assert.equal(isAlive(beta), true, "beta deveria seguir rodando");
+
+    input.write("ls\n");
+    await waitFor(() => /alpha\s+parado/.test(out.read()));
+    assert.match(out.read(), /beta\s+rodando/);
+
+    input.write("start alpha\n");
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 2);
+    const alpha2 = pidsOf(out.read(), "alpha")[1];
+
+    input.write("rs b\n");
+    await waitFor(() => pidsOf(out.read(), "beta").length === 2);
+    assert.equal(isAlive(beta), false, "rs deveria matar o beta antigo");
+    const beta2 = pidsOf(out.read(), "beta")[1];
+
+    input.write("q\n");
+    const result = await done;
+    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
+    await waitFor(() => !isAlive(alpha2) && !isAlive(beta2));
+  });
+
+  it("avisa quando um servidor cai e segue com os outros", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands(
+      [descriptor("ok"), descriptor("boom", "crash 3")],
+      {
+        input,
+        output: out.stream,
+        terminal: false,
+        exitWhenAllStopped: false,
+        color: false,
+        handleProcessSignals: false,
+      },
+    );
+
+    await waitFor(() => /saiu \(código 3\)/.test(out.read()));
+    assert.match(out.read(), /rs boom/);
+    await waitFor(() => pidsOf(out.read(), "ok").length === 1);
+    assert.equal(isAlive(pidsOf(out.read(), "ok")[0]), true);
+
+    input.write("q\n");
+    assert.equal((await done).interrupted, true);
+  });
+
+  it("sem controle interativo, encerra sozinho quando todos saem", async () => {
+    const out = captureOutput();
+    const result = await superviseCommands([descriptor("boom", "crash 0")], {
+      input: new PassThrough(),
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: true,
+      color: false,
+      handleProcessSignals: false,
+    });
+    assert.deepEqual(result, { interrupted: false, repos: ["boom"] });
+  });
+});
+
+function fakeOps(overrides = {}) {
+  const calls = [];
+  const result = { okCount: 1, errorCount: 0, skippedCount: 0, depsChanged: [] };
+  return {
+    calls,
+    ops: {
+      installCommand: () => null,
+      branches: (repos, log) => {
+        calls.push(["branches", repos]);
+        repos.forEach((r) => log(`${r}  main`));
+      },
+      pull: (repos, log) => {
+        calls.push(["pull", repos]);
+        log("Resumo: ok");
+        return result;
+      },
+      checkout: (branch, repos) => {
+        calls.push(["checkout", branch, repos]);
+        return result;
+      },
+      sync: (branch, repos) => {
+        calls.push(["sync", branch, repos]);
+        return result;
+      },
+      ...overrides,
+    },
+  };
+}
+
+function startSupervisor(descriptors, ops, catalog) {
+  const input = new PassThrough();
+  const out = captureOutput();
+  const done = superviseCommands(descriptors, {
+    input,
+    output: out.stream,
+    terminal: false,
+    exitWhenAllStopped: false,
+    color: false,
+    handleProcessSignals: false,
+    ops,
+    catalog,
+  });
+  return { input, out, done };
+}
+
+describe("superviseCommands: operações de repo", () => {
+  it("install para o servidor, roda o comando e sobe de novo", async () => {
+    const installCmd = `"${process.execPath}" "${fixture}" crash 0`;
+    const { ops } = fakeOps({
+      installCommand: (repo) => (repo === "alpha" ? installCmd : null),
+    });
+    const { input, out, done } = startSupervisor(
+      [descriptor("alpha"), descriptor("beta")],
+      ops,
+    );
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+    const [alpha1] = pidsOf(out.read(), "alpha");
+    const [beta] = pidsOf(out.read(), "beta");
+
+    input.write("install alpha\n");
+    await waitFor(() => /alpha: dependências instaladas/.test(out.read()));
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 2);
+    assert.equal(isAlive(alpha1), false);
+    assert.equal(isAlive(beta), true, "beta não deveria ser tocado");
+
+    input.write("install beta\n");
+    await waitFor(() => /beta: sem package\.json/.test(out.read()));
+
+    input.write("q\n");
+    assert.equal((await done).interrupted, true);
+  });
+
+  it("install que falha deixa o servidor parado", async () => {
+    const { ops } = fakeOps({
+      installCommand: () => `"${process.execPath}" "${fixture}" crash 2`,
+    });
+    const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+
+    input.write("i alpha\n");
+    await waitFor(() => /falhou \(código 2\)/.test(out.read()));
+    input.write("ls\n");
+    await waitFor(() => /alpha\s+parado/.test(out.read()));
+    assert.equal(pidsOf(out.read(), "alpha").length, 1);
+
+    input.write("q\n");
+    await done;
+  });
+
+  it("pull sem repo vai em todos; checkout exige branch e repo", async () => {
+    const { ops, calls } = fakeOps({
+      checkout: (branch, repos) => {
+        calls.push(["checkout", branch, repos]);
+        return { okCount: 1, errorCount: 0, skippedCount: 0, depsChanged: repos };
+      },
+    });
+    const { input, out, done } = startSupervisor(
+      [descriptor("alpha"), descriptor("beta")],
+      ops,
+    );
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+
+    input.write("pull\n");
+    await waitFor(() => calls.some((c) => c[0] === "pull"));
+    assert.deepEqual(calls.find((c) => c[0] === "pull"), [
+      "pull",
+      ["alpha", "beta"],
+    ]);
+    await waitFor(() => /Resumo: ok/.test(out.read()));
+
+    input.write("checkout main\n");
+    await waitFor(() => /Uso: checkout <branch> <repo\.\.\.>/.test(out.read()));
+
+    input.write("co feat/x al\n");
+    await waitFor(() => calls.some((c) => c[0] === "checkout"));
+    assert.deepEqual(calls.find((c) => c[0] === "checkout"), [
+      "checkout",
+      "feat/x",
+      ["alpha"],
+    ]);
+    await waitFor(() => /dependências mudaram em alpha: rode "install alpha"/.test(out.read()));
+
+    input.write("br beta\n");
+    await waitFor(() => /beta {2}main/.test(out.read()));
+
+    input.write("q\n");
+    await done;
+  });
+});
+
+describe("superviseCommands: add", () => {
+  it("sobe um repo que ficou fora sem mexer nos que já rodam", async () => {
+    const catalog = {
+      available: () => ["alpha", "gamma", "nodev"],
+      describe: (name) =>
+        name === "nodev" ? { error: "sem script yarn dev." } : descriptor(name),
+    };
+    const { input, out, done } = startSupervisor([descriptor("alpha")], null, catalog);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    const [alpha] = pidsOf(out.read(), "alpha");
+
+    input.write("ls\n");
+    await waitFor(() => /fora do dev \(use "add"\): gamma, nodev/.test(out.read()));
+
+    input.write("add alpha\n");
+    await waitFor(() => /alpha já está no dev/.test(out.read()));
+
+    input.write("add ga nodev\n");
+    await waitFor(() => pidsOf(out.read(), "gamma").length === 1);
+    await waitFor(() => /nodev: sem script yarn dev\./.test(out.read()));
+    assert.equal(isAlive(alpha), true);
+    assert.equal(pidsOf(out.read(), "alpha").length, 1, "alpha não reiniciou");
+
+    input.write("rs gamma\n");
+    await waitFor(() => pidsOf(out.read(), "gamma").length === 2);
+
+    input.write("q\n");
+    const result = await done;
+    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "gamma"] });
+    const gamma2 = pidsOf(out.read(), "gamma")[1];
+    await waitFor(() => !isAlive(gamma2));
+  });
+});
+
+describe("reposWithDependencyChanges", () => {
+  const git = (cwd, ...args) =>
+    spawnSync("git", args, { cwd, encoding: "utf8" }).stdout.trim();
+
+  it("aponta só o repo em que package.json/yarn.lock mudou", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sup-deps-"));
+    try {
+      const before = new Map();
+      for (const name of ["deps", "code"]) {
+        const repo = path.join(root, name);
+        fs.mkdirSync(repo);
+        git(repo, "init", "-q");
+        git(repo, "config", "user.email", "t@t");
+        git(repo, "config", "user.name", "t");
+        fs.writeFileSync(path.join(repo, "package.json"), "{}");
+        fs.writeFileSync(path.join(repo, "index.js"), "1");
+        git(repo, "add", ".");
+        git(repo, "commit", "-qm", "init");
+        before.set(name, git(repo, "rev-parse", "HEAD"));
+      }
+      fs.writeFileSync(path.join(root, "deps", "package.json"), '{"a":1}');
+      git(path.join(root, "deps"), "commit", "-qam", "deps");
+      fs.writeFileSync(path.join(root, "code", "index.js"), "2");
+      git(path.join(root, "code"), "commit", "-qam", "code");
+
+      assert.deepEqual(reposWithDependencyChanges(before, root), ["deps"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});

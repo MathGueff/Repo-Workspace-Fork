@@ -12,7 +12,7 @@
 4. Só-Deno na install: não roda `yarn`; avisa e segue (seleção só-Deno → exit 0).
 5. Fase dev: `yarn dev` se houver script; senão `deno task dev` quando elegível. Prefere yarn quando ambos existem.
 6. Sem `deno` no PATH, seleção com comando Deno falha antes do paralelo.
-7. Loop de reselect após Ctrl+C vale só para `dev` e para a fase `dev` do `setup`, e só quando a seleção foi pelo multiselect (não com `--all`, `REPOS_SKIP_PROMPT=1` ou nomes na CLI).
-8. A pré-marcação no reselect usa a última lista **confirmada** no multiselect (não só os que tinham script/task `dev`); repos sem `dev` continuam sendo ignorados com aviso.
-9. No `setup`, se a install já concluiu, reselect **não** reinstala — só sobe `dev` de novo. Ctrl+C durante o install sequencial aborta como antes (sem loop).
-10. A pré-marcação do loop não persiste em disco; invocação fria de `dev`/`setup` abre o menu sem marcação (exceto `open`, que pré-marca via Source Control).
+7. Ctrl+C (ou `q`) no `dev` / fase `dev` do `setup` para todos os servidores e encerra, sem reescolha. Mudar a seleção em execução é com `add` / `stop`.
+8. Parar um servidor mata a árvore de processos inteira (`taskkill /T /F` no Windows; grupo de processos nos demais).
+9. `install` dentro do dev para o servidor antes do `yarn` e só o sobe de novo se o `yarn` passar. `pull` / `checkout` / `sync` não reiniciam o servidor e seguem as regras de `yarn pull` / `switch` / `sync` (sujo → pulado; sem stash, rebase ou force).
+10. Só uma operação de repo (`install`, `pull`, `checkout`, `sync`) roda por vez dentro do dev.

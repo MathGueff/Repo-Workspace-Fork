@@ -9,16 +9,16 @@
 | Comando | Papel |
 |---|---|
 | install / yarn | Instala deps nas subpastas elegíveis (Yarn); repos só-Deno entram na seleção e pulam yarn com aviso |
-| dev | Sobe `yarn dev` ou `deno task dev`; Ctrl+C na fase paralela pode reabrir a seleção |
+| dev | Sobe `yarn dev` ou `deno task dev` sob o supervisor; comandos digitados controlam cada servidor; Ctrl+C encerra todos |
 | test | Roda testes Yarn (só pastas com `package.json`) |
-| setup | install + dev (mesma seleção); Ctrl+C na fase `dev` reabre só o `dev` (sem reinstalar) |
+| setup | install + dev (mesma seleção) |
 | switch | Troca branch nos clones com `.git` |
 | pull | `git pull --ff-only` nos clones com `.git` |
 | open | Ativa repos no Source Control do editor |
 
-## Comportamento pós-Ctrl+C (`dev` / fase `dev` do `setup`)
+## Supervisor do `dev` (`dev` / fase `dev` do `setup`)
 
-Em seleção interativa (multiselect), o primeiro Ctrl+C durante a fase `dev` paralela (`yarn`/`deno`) pergunta se o usuário quer escolher repositórios de novo com a última seleção confirmada já marcada. Aceitar reabre o menu; recusar (ou cancelar o confirm) encerra com código 0. Sem persistência em disco. Com `--all`, `REPOS_SKIP_PROMPT=1` ou nomes na CLI, não há esse loop.
+Cada repo roda como árvore de processos própria, com saída prefixada no mesmo terminal. Enquanto roda, aceita comandos: `rs`, `stop`, `start`, `ls`, `add` (servidores) e `install`, `pull`, `checkout`, `sync`, `branches` (repos). Ctrl+C ou `q` para todos e encerra com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
 
 ## Runtimes
 

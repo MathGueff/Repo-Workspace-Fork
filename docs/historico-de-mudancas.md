@@ -6,6 +6,13 @@
 
 Use `CHANGELOG.md` na raiz para releases Keep a Changelog. Este arquivo guarda o detalhe por data.
 
+## 2026-12-11
+
+### Supervisor do `dev`
+
+- `yarn dev` / fase `dev` do `setup` trocam o `concurrently` por um supervisor próprio: `rs`, `stop`, `start`, `ls` e `add` por servidor, e `install`, `pull`, `checkout`, `sync`, `branches` sem sair do dev.
+- Removido o reselect após Ctrl+C (issue #2): Ctrl+C agora encerra direto; a seleção muda em execução com `add` / `stop`.
+
 ## 2026-12-04
 
 ### Git pull em lote (issue #7)

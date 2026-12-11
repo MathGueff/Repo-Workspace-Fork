@@ -17,7 +17,7 @@ Layout e menus: [ambiente-e-operacao](ambiente-e-operacao.md). Contexto: [contex
 
 | Comando | Entrada | Saída / códigos | Nota |
 |---|---|---|---|
-| `dev` / `setup` (fase paralela) | Multiselect ou CLI | Após SIGINT interativo: confirm de reselect; Não/cancel → exit 0 | Sem loop se `--all`, `REPOS_SKIP_PROMPT=1` ou nomes após `--` |
+| `dev` / `setup` (fase paralela) | Multiselect ou CLI; depois, comandos digitados (`rs`, `stop`, `start`, `add`, `install`, `pull`, `checkout`…) | Ctrl+C ou `q` para todos e sai com exit 0 (`Encerrado.`) | Sem TTY, encerra quando todos os servidores saem |
 | `pull` | Multiselect, `--all` ou nomes (sem branch) | Por repo: `ok` / `erro` / `pulado`; exit `1` se erro ou pulado | `git pull --ff-only`; dirty → pulado; detached / falha ff → erro |
 | demais modos | ver [ambiente-e-operacao](ambiente-e-operacao.md) | | |
 

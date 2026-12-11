@@ -109,14 +109,39 @@ REPOS_ROOT=/caminho/dos/clones yarn setup
 - **`yarn setup`**: seleciona **uma vez**, roda `yarn` só nos repos Yarn e, só após sucesso, inicia o dev em paralelo nos elegíveis.
 - **`yarn switch`** / **`yarn pull`**: o menu mostra a branch atual de cada clone ao lado do nome.
 
+### Controlar um servidor por vez durante `yarn dev` (ou fase `dev` do `setup`)
+
+Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal. Enquanto os servidores rodam, digite um comando e Enter (no prompt `dev>`) para mexer em **um** servidor sem derrubar os outros:
+
+| Comando | Efeito |
+|---|---|
+| `rs <repo>` (`restart`, `r`) | reinicia o servidor (mata a árvore de processos e sobe de novo) |
+| `stop <repo>` (`kill`) | para só esse servidor |
+| `start <repo>` (`up`) | sobe de novo um servidor parado ou que caiu |
+| `ls` (`status`, `ps`) | lista cada servidor com o número, o estado e o pid |
+| `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (o `ls` lista os que estão fora) |
+| `q` (`quit`, `exit`) | para todos, igual ao Ctrl+C |
+| `help` | mostra a ajuda |
+
+`<repo>` aceita o nome, um prefixo único (`rs ux`), o número do `ls` (`rs 2`) ou `all`; dá para passar vários (`rs core mailer`). Tab completa comandos e nomes. Quando um servidor cai sozinho, o terminal avisa com o código de saída e a dica `rs <repo>`, e os outros continuam no ar.
+
+O `add` usa o mesmo comando (`yarn dev` ou `deno task dev`) e a mesma versão de Node que o repo teria se fosse marcado no menu.
+
+Também dá para mexer nos repos do dev sem sair dele:
+
+| Comando | Efeito |
+|---|---|
+| `install <repo...>` (`i`) | para o servidor, roda `yarn` com a versão de Node do repo e sobe de novo; se o `yarn` falhar, o servidor fica parado (`start <repo>` sobe mesmo assim). Repos só-Deno são pulados |
+| `pull [repo...]` | igual ao `yarn pull` (`fetch` + `pull --ff-only`); sem repo, vai em todos do dev |
+| `checkout <branch> <repo...>` (`co`, `switch`) | igual ao `yarn switch` |
+| `sync <branch> <repo...>` | igual ao `yarn sync` (fetch + troca de branch + pull) |
+| `branches [repo...]` (`br`) | branch atual de cada repo |
+
+Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `checkout` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega); se `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, o terminal sugere `install <repo>`. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
+
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 
-Quando a seleção foi pelo menu (não `--all` / `REPOS_SKIP_PROMPT` / nomes na CLI), o primeiro Ctrl+C enquanto os servidores `dev` rodam em paralelo **não** encerra a sessão de imediato: o CLI pergunta se você quer escolher repositórios de novo com a **mesma seleção marcada** (há uma pausa curta para o mesmo Ctrl+C não cancelar o confirm).
-
-- **Sim** → reabre o multiselect com a última confirmação pré-marcada; dá para incluir ou tirar um repo e subir só o `dev` de novo.
-- **Não** (ou Ctrl+C nesse confirm) → imprime `Encerrado.` e sai com código 0.
-- No **`yarn setup`**, se o `yarn` sequencial já tinha terminado, o reselect **não** reinstala dependências — só a fase `dev`.
-- A pré-marcação vale **só nesta sessão**; a próxima `yarn dev` / `yarn setup` "fria" abre o menu sem marcar nada.
+Ctrl+C (ou `q`) para todos os servidores, mata a árvore de processos de cada um, imprime `Encerrado.` e sai. Não há pergunta de reescolha: para mudar quais repos rodam sem reiniciar a sessão, use `add <repo>` e `stop <repo>` dentro do dev. Um segundo Ctrl+C enquanto eles param força o encerramento.
 
 ### Como `yarn test` resolve cada suíte
 
