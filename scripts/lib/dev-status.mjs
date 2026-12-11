@@ -256,6 +256,8 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
   const lines = [];
 
   snapshot.repos.forEach((r, i) => {
+    // Linha em branco separa um repo do outro.
+    if (i > 0) lines.push("");
     const num = `${String(i + 1).padStart(2)}. `;
     /** @type {string[]} */
     const parts = [];
@@ -321,6 +323,7 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
   });
 
   if (snapshot.addable.length) {
+    if (lines.length) lines.push("");
     lines.push(gray("  Dica: adicione novos repositórios com add <repo>"));
   }
   return lines;

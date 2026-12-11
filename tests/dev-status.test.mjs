@@ -150,8 +150,10 @@ describe("formatStatusLines", () => {
     assert.deepEqual(lines, [
       "   1. core    rodando pid 10 há 12 min · 3 reinícios",
       "      feat/x · ● 1 alterado · ⚠ sem node_modules: rode install core · ⚠ subiu em main: rs core",
+      "",
       "   2. server  caiu (código 1) às 10:42",
       "      main sem upstream",
+      "",
       "  Dica: adicione novos repositórios com add <repo>",
     ]);
   });
@@ -200,10 +202,13 @@ describe("formatStatusLines", () => {
       "   1. web  rodando pid 1",
       "      main",
       "      host http://localhost:5173",
+      "",
       "   2. api  parado",
       "      main",
+      "",
       "   3. srv  subindo… pid 2 há 30 s",
       "      main",
+      "",
       "   4. old  rodando pid 3 há 10 min · host não detectado",
       "      main",
     ]);
