@@ -11,6 +11,12 @@ import {
 import { discoverWorkspaceRepos } from "./config.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import {
+  collectRepoInfo,
+  currentBranch,
+  formatStatusLines,
+  markDependenciesInstalled,
+} from "./dev-status.mjs";
+import {
   checkoutRepos,
   listBranches,
   pullRepos,
@@ -285,6 +291,8 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   killTimeoutMs?: number,
  *   now?: () => Date,
  *   openHelp?: (() => Promise<boolean>) | null,
+ *   repoInfo?: (cwd: string) => import("./dev-status.mjs").RepoInfo | null,
+ *   branchOf?: (cwd: string) => string | null,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
  * }} [opts]
@@ -309,6 +317,8 @@ export function superviseCommands(descriptors, opts = {}) {
       : terminal && process.platform === "win32"
         ? () => openHelpWindow()
         : null;
+  const repoInfo = opts.repoInfo ?? collectRepoInfo;
+  const branchOf = opts.branchOf ?? currentBranch;
 
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
 
@@ -332,6 +342,13 @@ export function superviseCommands(descriptors, opts = {}) {
       child: null,
       status: "stopped",
       lastExit: /** @type {string | null} */ (null),
+      lastExitAt: /** @type {number | null} */ (null),
+      crashed: false,
+      startedAt: /** @type {number | null} */ (null),
+      starts: 0,
+      branchAtStart: /** @type {string | null} */ (null),
+      /** O que roda no repo agora (ex.: "instalando", "pull"). */
+      activity: /** @type {string | null} */ (null),
       restartAfterStop: false,
       stopRequested: false,
       busy: false,
@@ -395,6 +412,26 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const isVisible = (proc) => focused === null || focused.has(proc.name);
+
+    /** Retrato dos processos para o `ls`. @returns {import("./dev-status.mjs").StatusSnapshot} */
+    const snapshot = () => ({
+      repos: procs.map((p) => ({
+        name: p.name,
+        cwd: p.cwd,
+        status: p.status,
+        pid: p.child?.pid ?? null,
+        startedAt: p.child ? p.startedAt : null,
+        restarts: Math.max(0, p.starts - 1),
+        lastExit:
+          p.lastExit && p.lastExitAt
+            ? { text: p.lastExit, at: p.lastExitAt, crashed: p.crashed }
+            : null,
+        branchAtStart: p.branchAtStart,
+        activity: p.activity,
+        hidden: !isVisible(p),
+      })),
+      addable: addable(),
+    });
 
     /** Saída do servidor: mostra se estiver em foco; senão guarda para o refoco. */
     const printServer = (proc, text) => {
@@ -464,6 +501,15 @@ export function superviseCommands(descriptors, opts = {}) {
       }
       proc.stopRequested = false;
       proc.lastExit = null;
+      proc.lastExitAt = null;
+      proc.crashed = false;
+      proc.starts += 1;
+      proc.startedAt = Date.now();
+      try {
+        proc.branchAtStart = branchOf(proc.cwd);
+      } catch {
+        proc.branchAtStart = null;
+      }
       const child = spawn(proc.command, {
         cwd: proc.cwd,
         env: proc.env,
@@ -489,6 +535,8 @@ export function superviseCommands(descriptors, opts = {}) {
         proc.child = null;
         proc.status = "stopped";
         proc.lastExit = signal ? `sinal ${signal}` : `código ${code ?? "?"}`;
+        proc.lastExitAt = Date.now();
+        proc.crashed = !proc.stopRequested && !shuttingDown;
 
         if (proc.stopRequested) {
           notice("stopped", `${proc.name} parado.`);
@@ -584,6 +632,7 @@ export function superviseCommands(descriptors, opts = {}) {
         return;
       }
       proc.busy = true;
+      proc.activity = "instalando";
       try {
         const wasRunning = Boolean(proc.child);
         if (wasRunning) {
@@ -600,10 +649,12 @@ export function superviseCommands(descriptors, opts = {}) {
           );
           return;
         }
+        ops?.markInstalled?.(proc.name);
         ok(`${proc.name}: dependências instaladas.`);
         if (wasRunning) start(proc);
       } finally {
         proc.busy = false;
+        proc.activity = null;
       }
     };
 
@@ -723,21 +774,19 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
+    /** Status completo (processo, git, deps) no próprio terminal. */
     const printStatus = () => {
-      procs.forEach((p, i) => {
-        const state =
-          p.status === "running"
-            ? paint(32, `rodando  pid ${p.child?.pid}`)
-            : p.status === "stopping"
-              ? paint(33, "parando…")
-              : paint(31, `parado${p.lastExit ? ` (${p.lastExit})` : ""}`);
-        const extra =
-          (p.busy ? paint(33, "  (install em andamento)") : "") +
-          (isVisible(p) ? "" : paint(90, "  (oculto pelo focus)"));
-        print(
-          `  ${String(i + 1).padStart(2)}. ${p.name.padEnd(nameWidth())}  ${state}${extra}`,
-        );
-      });
+      const snap = snapshot();
+      const infos = new Map(
+        procs.map((p) => {
+          try {
+            return [p.name, repoInfo(p.cwd)];
+          } catch {
+            return [p.name, null];
+          }
+        }),
+      );
+      formatStatusLines(snap, infos, { color, now: Date.now() }).forEach((l) => print(l));
     };
 
     const shutdown = async () => {
@@ -780,16 +829,9 @@ export function superviseCommands(descriptors, opts = {}) {
           );
           return;
         }
-        case "status": {
-          block("ls", () => {
-            printStatus();
-            const rest = addable();
-            if (rest.length) {
-              print(paint(90, "  Adicione novos repositórios com add <repo>"));
-            }
-          });
+        case "status":
+          block("ls", printStatus);
           return;
-        }
         case "add":
           addRepos(targets);
           return;
@@ -924,6 +966,7 @@ export function superviseCommands(descriptors, opts = {}) {
  * @typedef {{ okCount: number, errorCount: number, skippedCount: number, depsChanged?: string[] }} RepoOpResult
  * @typedef {{
  *   installCommand: (repo: string) => string | null,
+ *   markInstalled?: (repo: string) => void,
  *   branches: (repos: string[], log: (line: string) => void) => unknown,
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
@@ -1018,6 +1061,7 @@ export function buildRepoOps(root = ROOT) {
   return {
     installCommand: (repo) =>
       reposNeedingYarnInstall([repo], root).length > 0 ? "yarn" : null,
+    markInstalled: (repo) => markDependenciesInstalled(path.join(root, repo)),
     branches: (repos, log) => listBranches({ repos, reposRoot: root, log }),
     pull: (repos, log) =>
       trackDeps(repos, () => pullRepos({ repos, reposRoot: root, log })),

@@ -20,7 +20,7 @@ const HELP_ROWS = [
   ["rs", "restart, r", "<repo...>", "reinicia o servidor"],
   ["stop", "kill", "<repo...>", "para só esse servidor"],
   ["start", "up", "<repo...>", "sobe de novo um servidor parado"],
-  ["ls", "status, ps", "", "status de cada servidor"],
+  ["ls", "status, ps", "", "status de cada servidor, com git e dependências"],
   ["add", "", "<repo...>", "sobe um repo que não estava na seleção"],
   ["focus", "f", "<repo...> | all", "mostra só os logs desses repos (all volta tudo)"],
   ["q", "quit, exit", "", "para todos (igual ao Ctrl+C)"],

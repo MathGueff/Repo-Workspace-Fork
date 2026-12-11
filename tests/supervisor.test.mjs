@@ -461,7 +461,7 @@ describe("superviseCommands: focus", () => {
     assert.doesNotMatch(whileFocused, /\[beta\]/, "beta deveria estar oculto");
 
     input.write("ls\n");
-    await waitFor(() => /beta .*\(oculto pelo focus\)/.test(out.read()));
+    await waitFor(() => /beta .*· oculto pelo focus/.test(out.read()));
 
     input.write("stop beta\n");
     await waitFor(() => /■ beta parado\./.test(out.read()));
@@ -561,5 +561,40 @@ describe("reposWithDependencyChanges", () => {
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
+  });
+});
+
+describe("superviseCommands: ls", () => {
+  it("mostra processo, branch, atrás/à frente, alterações e deps", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      repoInfo: () => ({
+        branch: "feat/x",
+        ahead: 1,
+        behind: 3,
+        hasUpstream: true,
+        dirty: 2,
+        deps: "stale",
+      }),
+      branchOf: () => "main",
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    input.write("ls\n");
+    await waitFor(() => /⚠ subiu em main/.test(out.read()));
+    input.write("q\n");
+    await done;
+    const text = out.read();
+    assert.match(text, /alpha\s+rodando pid \d+ há \d+ s/);
+    assert.match(
+      text,
+      /feat\/x ↓3 ↑1 · ● 2 alterados · ⚠ deps mudaram: rode install alpha · ⚠ subiu em main: rs alpha/,
+    );
   });
 });

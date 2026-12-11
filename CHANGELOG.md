@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- `ls` dentro do `yarn dev` mostra, além do estado e pid, tempo no ar, reinícios e queda (código e horário) de cada servidor, mais branch, atrás/à frente do upstream, arquivos alterados, dependências desatualizadas e branch trocada desde o start.
 - `help` dentro do `yarn dev` abre a ajuda numa janela de console própria (Windows), dimensionada para a tabela; `help -i` mantém a ajuda no terminal, que também é o fallback quando a janela não abre.
 - `focus <repo...>` / `focus all` dentro do `yarn dev`: mostra só os logs dos repos escolhidos, mantendo os avisos ` DEV `; o prompt indica o foco e as últimas 100 linhas de cada repo oculto são reexibidas ao voltar ao foco.
 - Saída do supervisor do `dev` separada dos logs dos servidores: selo ` DEV ` com fundo, horário e ícone/cor por tipo (`▶` `✔` `⚠` `✖` `■`), linha inteira em vermelho quando um servidor cai e respostas de `ls` / `help` / `branches` / `pull` / `checkout` / `sync` entre réguas. Eventos de ciclo de vida (`parado`, `saiu`) passam a usar o selo em vez do prefixo do repo.

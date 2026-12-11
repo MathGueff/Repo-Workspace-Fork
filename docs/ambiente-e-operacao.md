@@ -118,7 +118,7 @@ Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal.
 | `rs <repo>` (`restart`, `r`) | reinicia o servidor (mata a árvore de processos e sobe de novo) |
 | `stop <repo>` (`kill`) | para só esse servidor |
 | `start <repo>` (`up`) | sobe de novo um servidor parado ou que caiu |
-| `ls` (`status`, `ps`) | lista cada servidor com o número, o estado e o pid |
+| `ls` (`status`, `ps`) | lista cada servidor com número, estado, pid, tempo no ar, reinícios, queda (código e horário) e o que está rodando nele (install); embaixo, a branch, commits atrás/à frente do upstream (sem fetch: vale o último pull), arquivos alterados, dependências desatualizadas e branch trocada desde que o servidor subiu |
 | `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (`add` sem repo lista os que estão fora; Tab completa) |
 | `focus <repo...>` (`f`) | mostra só os logs desses repos; `focus all` volta a mostrar todos e `focus` sozinho diz o que está em foco |
 | `q` (`quit`, `exit`) | para todos, igual ao Ctrl+C |
@@ -146,6 +146,7 @@ Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem 
 - Linhas com o selo **` DEV `** (preto sobre ciano) são do supervisor, sempre com o horário (`HH:MM:SS`) e um ícone por tipo: `▶` ação em andamento, `✔` sucesso, `⚠` aviso ou uso errado, `✖` erro, `■` servidor parado.
 - Servidor que **cai sozinho** sai numa linha inteira com fundo vermelho (`✖ core saiu (código 1)…`).
 - Com `focus`, os logs dos outros repos ficam ocultos, mas os avisos ` DEV ` (crash, parado, install) continuam aparecendo. O prompt vira `dev[core]>` e o `ls` marca os ocultos. As últimas 100 linhas de cada repo oculto ficam guardadas e são mostradas entre réguas quando ele volta ao foco.
+- "Deps mudaram" compara o lockfile com o que está em `node_modules`: depois de um `install` pelo dev vale o conteúdo (marcador `node_modules/.agx-deps-hash`), então um checkout que volta ao mesmo lockfile não acusa nada; sem esse marcador, compara a data do lockfile com a do `.yarn-integrity` / `.package-lock.json`.
 - Respostas de comando (`ls`, `help`, `branches`, `pull`, `checkout`, `sync`) saem entre réguas `── comando ───`, para não se misturarem com logs que chegam no meio.
 
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
