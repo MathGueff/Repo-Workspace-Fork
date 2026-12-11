@@ -9,6 +9,10 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- Dentro do `yarn dev` num terminal, os comandos que exigem repo abrem, quando chamados sem repo, um menu de seleção (↑/↓ movem, → marca, ← desmarca, espaço alterna, `a` marca todos, Enter confirma, Esc cancela). O menu usa o mesmo leitor de teclado do prompt `dev>`, sem abrir um segundo sobre o stdin: `start` (lista os parados), `stop` (os que rodam), `restart`, `add` (os que estão fora do dev), `remove`, `install`, `test`, `switch <branch>`, `sync <branch>` e `create-branch <nova> <origem>` (repos do dev primeiro, depois os outros do workspace) e `focus` (abre marcado com o foco atual; nenhum marcado volta a mostrar todos). Enquanto o menu está aberto, a saída dos servidores fica guardada e aparece ao fechar. `pull`, `branches` e `open` sem repo seguem usando os repos do dev; sem terminal, nada muda.
+
+- `ls` dentro do `yarn dev` mostra o host local de cada servidor (a URL que ele anuncia no log, ou `localhost:<porta>` quando só avisa a porta) e marca "subindo…" até esse anúncio, com um aviso "no ar" quando chega. Depois de 3 minutos sem host, mostra "rodando · host não detectado".
+
 - Depois de cada `yarn` (no `yarn install`, no `install` do dev e no install automático de pull/switch/sync), o hub confere os módulos nativos no padrão node-pre-gyp (ex.: `canvas`, `bcrypt`) e roda o script `install` dos que ficaram sem binário. O yarn v1 apaga o `build/` deles ao recopiar do cache e não roda o script de novo, o que quebrava o core com "Cannot find module '../build/Release/canvas.node'". Se esse reparo falhar, só aparece um aviso.
 
 - `yarn pull`, `yarn switch` e `yarn sync` rodam o `yarn` sozinhos nos repos em que `package.json` ou o lockfile mudaram, ou que já estavam com dependências desatualizadas (o "deps mudaram" do `ls`), igual aos mesmos comandos dentro do `yarn dev`. Se o `yarn` falhar, o comando sai com código 1.

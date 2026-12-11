@@ -464,6 +464,140 @@ describe("superviseCommands: add", () => {
   });
 });
 
+describe("superviseCommands: menu de repos", () => {
+  it("add/remove sem repo abrem o menu e seguram a saída enquanto ele está aberto", async () => {
+    const catalog = {
+      available: () => ["alpha", "gamma", "delta"],
+      describe: (name) => descriptor(name),
+    };
+    /** @type {Array<{ candidates: string[], message: string }>} */
+    const calls = [];
+    let answer = (/** @type {string[] | null} */ _v) => {};
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha", "tick")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      catalog,
+      pickRepos: (candidates, message) => {
+        calls.push({ candidates, message });
+        return new Promise((r) => {
+          answer = r;
+        });
+      },
+    });
+    await waitFor(() => /tick alpha 2/.test(out.read()));
+
+    input.write("add\n");
+    await waitFor(() => calls.length === 1);
+    assert.deepEqual(calls[0], {
+      candidates: ["gamma", "delta"],
+      message: "Repos para adicionar ao dev",
+    });
+    // Com o menu aberto nada é escrito, mesmo com o alpha imprimindo.
+    const frozen = out.read();
+    await new Promise((r) => setTimeout(r, 200));
+    assert.equal(out.read(), frozen);
+
+    answer(["gamma"]);
+    await waitFor(() => pidsOf(out.read(), "gamma").length === 1);
+    // O que ficou guardado aparece depois, em ordem.
+    const after = out.read().slice(frozen.length);
+    const ticks = [...after.matchAll(/tick alpha (\d+)/g)].map((m) => Number(m[1]));
+    assert.ok(ticks.length >= 3, "ticks guardados durante o menu");
+    assert.deepEqual(ticks, [...ticks].sort((a, b) => a - b));
+
+    input.write("rm\n");
+    await waitFor(() => calls.length === 2);
+    assert.deepEqual(calls[1], {
+      candidates: ["alpha", "gamma"],
+      message: "Repos para tirar do dev",
+    });
+    answer(null);
+    await waitFor(() => /nada removido\./.test(out.read()));
+
+    input.write("q\n");
+    const result = await done;
+    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "gamma"] });
+  });
+});
+
+describe("superviseCommands: menu nos comandos que exigem repo", () => {
+  it("start/stop/restart, switch e focus sem repo abrem o menu certo", async () => {
+    const { ops, calls: opCalls } = fakeOps({ gitRepos: () => ["alpha", "beta", "zeta"] });
+    /** @type {Array<{ candidates: string[], message: string, opts?: any }>} */
+    const calls = [];
+    /** @type {Array<string[] | null>} */
+    const answers = [];
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha"), descriptor("beta")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      ops,
+      pickRepos: async (candidates, message, opts) => {
+        calls.push({ candidates, message, opts });
+        return answers.shift() ?? null;
+      },
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+
+    // stop: só os que estão rodando.
+    answers.push(["beta"]);
+    input.write("stop\n");
+    await waitFor(() => /beta parado\./.test(out.read()));
+    assert.deepEqual(calls.at(-1)?.candidates, ["alpha", "beta"]);
+    assert.equal(calls.at(-1)?.message, "Servidores para parar");
+
+    // start: só os parados.
+    answers.push(["beta"]);
+    input.write("start\n");
+    await waitFor(() => pidsOf(out.read(), "beta").length === 2);
+    assert.deepEqual(calls.at(-1)?.candidates, ["beta"]);
+
+    // restart cancelado não mexe em nada.
+    input.write("rs\n");
+    await waitFor(() => /nada feito\./.test(out.read()));
+    assert.equal(calls.at(-1)?.message, "Servidores para reiniciar");
+
+    // switch com branch e sem repo: menu com os do dev primeiro e os de fora.
+    answers.push(["zeta", "alpha"]);
+    input.write("co main\n");
+    await waitFor(() => opCalls.some((c) => c[0] === "checkout"));
+    assert.deepEqual(calls.at(-1)?.candidates, ["alpha", "beta", "zeta"]);
+    assert.equal(calls.at(-1)?.message, "Repos para trocar para main");
+    assert.deepEqual(opCalls.find((c) => c[0] === "checkout"), ["checkout", "main", ["zeta", "alpha"]]);
+
+    // switch sem branch: nada de menu, só o uso.
+    const before = calls.length;
+    input.write("switch\n");
+    await waitFor(() => /Uso: switch <repo\.\.\.> <branch>/.test(out.read()));
+    assert.equal(calls.length, before);
+
+    // focus: abre marcado com o foco atual; nenhum marcado = todos.
+    answers.push(["beta"]);
+    input.write("focus\n");
+    await waitFor(() => /mostrando só beta/.test(out.read()));
+    answers.push([]);
+    input.write("f\n");
+    await waitFor(() => /mostrando todos os servidores\./.test(out.read()));
+    assert.deepEqual([...calls.at(-1)?.opts.preselected], ["beta"]);
+    assert.equal(calls.at(-1)?.opts.min, 0);
+
+    input.write("q\n");
+    await done;
+  });
+});
+
 describe("superviseCommands: focus", () => {
   it("esconde os outros repos, mantém avisos e reexibe o que ficou oculto", async () => {
     const { input, out, done } = startSupervisor([

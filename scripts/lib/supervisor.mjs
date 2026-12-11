@@ -14,6 +14,7 @@ import { activateRepos } from "./workspace.mjs";
 import { withPrependedPathSegment } from "./env.mjs";
 import { brokenNativeModules } from "./native.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
+import { terminalMultiselect } from "./menu.mjs";
 import {
   collectRepoInfo,
   currentBranch,
@@ -45,6 +46,8 @@ import {
 const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
 /** Quantos hosts guardar por repo para o `ls`. */
 const MAX_URLS = 3;
+/** Linhas guardadas enquanto o menu de repos está aberto. */
+const HELD_LINES = 500;
 
 const COMMAND_ALIASES = {
   start: "start",
@@ -95,6 +98,35 @@ const TRAILING_ARGS = { switch: ["<branch>"], sync: ["<branch>"], "create-branch
 
 /** Operações de repo que exigem repo explícito (as outras usam os do dev). */
 const NEEDS_TARGETS = new Set(["install", "test", "switch", "sync", "create-branch"]);
+
+/**
+ * Título do menu de repos de cada operação.
+ * @param {string} action
+ * @param {string[]} params branch (ou nova + origem)
+ */
+function repoOpMessage(action, params) {
+  switch (action) {
+    case "install":
+      return "Repos para instalar dependências";
+    case "test":
+      return "Repos para rodar os testes";
+    case "switch":
+      return `Repos para trocar para ${params[0]}`;
+    case "sync":
+      return `Repos para sincronizar com ${params[0]}`;
+    case "create-branch":
+      return `Repos para criar ${params[0]} a partir de ${params[1]}`;
+    default:
+      return `Repos para ${action}`;
+  }
+}
+
+/** Título do menu de start/stop/restart. */
+const SERVER_ACTION_MESSAGES = {
+  start: "Servidores para subir",
+  stop: "Servidores para parar",
+  restart: "Servidores para reiniciar",
+};
 
 /** Arquivos que, se mudarem num pull/checkout, pedem `install`. */
 export const DEPENDENCY_FILES = [
@@ -315,6 +347,11 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   branchOf?: (cwd: string) => string | null,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
+ *   pickRepos?: ((
+ *     candidates: string[],
+ *     message: string,
+ *     opts?: { preselected?: Set<string>, min?: number },
+ *   ) => Promise<string[] | null>) | null,
  * }} [opts]
  * @returns {Promise<{ interrupted: boolean, repos: string[] }>}
  *   `repos`: os repos supervisionados ao fim, incluindo os do `add`.
@@ -336,6 +373,14 @@ export function superviseCommands(descriptors, opts = {}) {
       ? opts.openHelp
       : terminal && process.platform === "win32"
         ? () => openHelpWindow()
+        : null;
+  /** Menu de repos (multiselect); `null` = sem menu, o comando pede os nomes. */
+  const pickRepos =
+    opts.pickRepos !== undefined
+      ? opts.pickRepos
+      : terminal
+        ? (candidates, message, pickOpts = {}) =>
+            terminalMultiselect({ input, output, candidates, message, color, ...pickOpts })
         : null;
   const repoInfo = opts.repoInfo ?? collectRepoInfo;
   const branchOf = opts.branchOf ?? currentBranch;
@@ -405,7 +450,21 @@ export function superviseCommands(descriptors, opts = {}) {
     /** @type {readline.Interface | null} */
     let rl = null;
 
+    /** Menu de seleção aberto: a saída espera para não riscar o menu. */
+    let menuOpen = false;
+    /** @type {string[]} */
+    const held = [];
+    let heldDropped = 0;
+
     const print = (text) => {
+      if (menuOpen) {
+        held.push(text);
+        if (held.length > HELD_LINES) {
+          held.shift();
+          heldDropped += 1;
+        }
+        return;
+      }
       if (rl && terminal) {
         readline.clearLine(output, 0);
         readline.cursorTo(output, 0);
@@ -493,7 +552,19 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     /** @param {string[]} targets */
-    const setFocus = (targets) => {
+    const setFocus = async (targets) => {
+      if (targets.length === 0 && pickRepos && names.length) {
+        const picked = await chooseRepos([...names], "Repos para ver os logs (nenhum = todos)", {
+          preselected: new Set(focused ?? []),
+          min: 0,
+        });
+        if (picked === null) {
+          info("foco mantido.");
+          return;
+        }
+        targets = picked.length ? picked.filter((n) => byName.has(n)) : ["all"];
+        if (targets.length === 0) return;
+      }
       if (targets.length === 0) {
         info(
           focused === null
@@ -855,6 +926,21 @@ export function superviseCommands(descriptors, opts = {}) {
       const split = args.length - trailing.length;
       const params = trailing.length ? args.slice(Math.max(split, 0)) : [];
       let targets = trailing.length ? args.slice(0, Math.max(split, 0)) : args;
+      if (
+        pickRepos &&
+        params.length === trailing.length &&
+        NEEDS_TARGETS.has(action) &&
+        targets.length === 0
+      ) {
+        const pool = [...new Set([...names, ...poolFor(action)])];
+        const picked = await chooseRepos(pool, repoOpMessage(action, params));
+        if (!picked?.length) {
+          info("nada feito.");
+          return;
+        }
+        if (shuttingDown) return;
+        targets = picked;
+      }
       if (params.length < trailing.length || (NEEDS_TARGETS.has(action) && targets.length === 0)) {
         warn(`Uso: ${action} ${["<repo...>", ...trailing].join(" ")} ("all" = repos do dev).`);
         return;
@@ -910,7 +996,8 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
-    const addRepos = (targets) => {
+    /** @param {string[]} targets vazio = menu (ou uso, sem terminal) */
+    const addRepos = async (targets) => {
       if (shuttingDown) return;
       if (!catalog) {
         warn('"add" não está disponível aqui.');
@@ -918,12 +1005,23 @@ export function superviseCommands(descriptors, opts = {}) {
       }
       const candidates = addable();
       if (targets.length === 0) {
-        warn(
-          candidates.length
-            ? `Uso: add <repo...>. Fora do dev: ${candidates.join(", ")}`
-            : "Todos os repos com dev já estão rodando.",
-        );
-        return;
+        if (candidates.length === 0) {
+          warn("Todos os repos com dev já estão rodando.");
+          return;
+        }
+        if (!pickRepos) {
+          warn(`Uso: add <repo...>. Fora do dev: ${candidates.join(", ")}`);
+          return;
+        }
+        const picked = await chooseRepos(candidates, "Repos para adicionar ao dev");
+        if (!picked?.length) {
+          info("nada adicionado.");
+          return;
+        }
+        if (shuttingDown) return;
+        // O dev pode ter mudado enquanto o menu estava aberto.
+        targets = picked.filter((n) => !byName.has(n));
+        if (targets.length === 0) return;
       }
       const already = targets.filter((t) => byName.has(t));
       already.forEach((n) =>
@@ -949,8 +1047,18 @@ export function superviseCommands(descriptors, opts = {}) {
     const removeRepos = async (targets) => {
       if (shuttingDown) return;
       if (targets.length === 0) {
-        warn('Uso: remove <repo...> (ou "all").');
-        return;
+        if (!pickRepos || names.length === 0) {
+          warn('Uso: remove <repo...> (ou "all").');
+          return;
+        }
+        const picked = await chooseRepos([...names], "Repos para tirar do dev");
+        if (!picked?.length) {
+          info("nada removido.");
+          return;
+        }
+        if (shuttingDown) return;
+        targets = picked.filter((n) => byName.has(n));
+        if (targets.length === 0) return;
       }
       const { matched, errors } = resolveTargets(targets, names);
       errors.forEach((e) => warn(e));
@@ -1071,9 +1179,42 @@ export function superviseCommands(descriptors, opts = {}) {
       }
       if (!ACTIONS_WITH_TARGETS.has(action)) return;
       if (shuttingDown) return;
+      serverAction(action, targets, line);
+    };
+
+    /**
+     * start / stop / restart; sem repo, abre o menu (ou pede o nome).
+     * @param {string} action
+     * @param {string[]} targets
+     * @param {string} line
+     */
+    const serverAction = async (action, targets, line) => {
       if (targets.length === 0) {
-        warn(`Informe o repo: ${line.trim()} <repo> (ou "all").`);
-        return;
+        if (!pickRepos) {
+          warn(`Informe o repo: ${line.trim()} <repo> (ou "all").`);
+          return;
+        }
+        const candidates =
+          action === "start"
+            ? procs.filter((p) => !p.child).map((p) => p.name)
+            : action === "stop"
+              ? procs.filter((p) => p.child).map((p) => p.name)
+              : [...names];
+        if (candidates.length === 0) {
+          warn(
+            action === "start"
+              ? "Todos os servidores já estão rodando."
+              : "Nenhum servidor rodando.",
+          );
+          return;
+        }
+        const picked = await chooseRepos(candidates, SERVER_ACTION_MESSAGES[action]);
+        if (!picked?.length) {
+          info("nada feito.");
+          return;
+        }
+        if (shuttingDown) return;
+        targets = picked.filter((n) => byName.has(n));
       }
       const { matched, errors } = resolveTargets(targets, names);
       errors.forEach((e) => warn(e));
@@ -1135,26 +1276,58 @@ export function superviseCommands(descriptors, opts = {}) {
     }
     process.on("exit", onExit);
 
+    /** @param {string[]} [history] histórico do prompt anterior, ao reabrir */
+    /**
+     * Abre o menu de repos sobre o mesmo readline do `dev>` (o menu toma as
+     * teclas enquanto está aberto); segura a saída dos servidores e mostra
+     * tudo ao fechar.
+     *
+     * @param {string[]} candidates
+     * @param {string} message
+     * @param {{ preselected?: Set<string>, min?: number }} [pickOpts]
+     * @returns {Promise<string[] | null>} null = sem menu ou cancelado
+     */
+    const chooseRepos = async (candidates, message, pickOpts) => {
+      if (!pickRepos || menuOpen || candidates.length === 0) return null;
+      menuOpen = true;
+      try {
+        return await pickRepos(candidates, message, pickOpts);
+      } catch {
+        return null;
+      } finally {
+        menuOpen = false;
+        const lines = held.splice(0);
+        const dropped = heldDropped;
+        heldDropped = 0;
+        if (dropped) info(`${dropped} linhas de log descartadas enquanto o menu estava aberto.`);
+        lines.forEach((l) => print(l));
+        if (rl && terminal && lines.length === 0 && !dropped) rl.prompt();
+      }
+    };
+
+    /** Tab: comandos na primeira palavra, repos depois. @param {string} line */
+    const completer = (line) => {
+      const tokens = line.split(/\s+/);
+      const last = tokens[tokens.length - 1] ?? "";
+      const pool =
+        tokens.length <= 1
+          ? Object.keys(COMMAND_ALIASES)
+          : COMMAND_ALIASES[tokens[0].toLowerCase()] === "add"
+            ? addable()
+            : REPO_OPS.has(COMMAND_ALIASES[tokens[0].toLowerCase()]) ||
+                COMMAND_ALIASES[tokens[0].toLowerCase()] === "branches"
+              ? [...new Set([...names, ...poolFor(COMMAND_ALIASES[tokens[0].toLowerCase()]), "all"])]
+              : [...names, "all"];
+      const hits = pool.filter((c) => c.startsWith(last));
+      return [hits.length ? hits : pool, last];
+    };
+
     rl = readline.createInterface({
       input,
       output: terminal ? output : undefined,
       terminal,
       prompt: terminal ? paint(90, basePrompt()) : "",
-      completer: (line) => {
-        const tokens = line.split(/\s+/);
-        const last = tokens[tokens.length - 1] ?? "";
-        const pool =
-          tokens.length <= 1
-            ? Object.keys(COMMAND_ALIASES)
-            : COMMAND_ALIASES[tokens[0].toLowerCase()] === "add"
-              ? addable()
-              : REPO_OPS.has(COMMAND_ALIASES[tokens[0].toLowerCase()]) ||
-                  COMMAND_ALIASES[tokens[0].toLowerCase()] === "branches"
-                ? [...new Set([...names, ...poolFor(COMMAND_ALIASES[tokens[0].toLowerCase()]), "all"])]
-                : [...names, "all"];
-        const hits = pool.filter((c) => c.startsWith(last));
-        return [hits.length ? hits : pool, last];
-      },
+      completer,
     });
     rl.on("line", handleLine);
     // Em modo terminal o stdin fica raw: o Ctrl+C chega aqui como tecla e não

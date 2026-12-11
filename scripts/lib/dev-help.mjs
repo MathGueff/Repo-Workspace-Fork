@@ -58,7 +58,11 @@ export function formatHelp() {
     if (typeof row === "string") out.push("", `${row}:`);
     else out.push(line(row));
   }
-  out.push("", "<repo> aceita nome, prefixo único, número do `ls` ou `all` (repos do dev).");
+  out.push(
+    "",
+    "<repo> aceita nome, prefixo único, número do `ls` ou `all` (repos do dev).",
+    "Sem <repo>, o comando abre um menu para escolher (Esc cancela).",
+  );
   return out.join("\n");
 }
 
