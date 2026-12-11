@@ -2,7 +2,8 @@ import path from "node:path";
 import { spawnSync } from "node:child_process";
 import concurrently from "concurrently";
 import { ROOT } from "./root.mjs";
-import { prependNodeToPath } from "./env.mjs";
+import { prependNodeToPath, withPrependedPathSegment } from "./env.mjs";
+import { brokenNativeModules } from "./native.mjs";
 
 const COLORS = [
   "blue",
@@ -33,8 +34,32 @@ export function runYarnInstall(repo, config, root = ROOT, options = {}) {
   if (code !== 0) {
     console.error(`Falhou: yarn em ${repo} (código ${code})`);
     if (exitOnFail) process.exit(code);
+    return code;
   }
+  repairNativeModules(repo, cwd, env);
   return code;
+}
+
+/**
+ * Roda o install de módulos nativos que o yarn deixou sem binário (o yarn v1
+ * apaga o build/ do canvas ao recopiar do cache). Falha aqui só avisa.
+ * @param {string} repo
+ * @param {string} cwd
+ * @param {NodeJS.ProcessEnv} env
+ */
+function repairNativeModules(repo, cwd, env) {
+  for (const b of brokenNativeModules(cwd)) {
+    console.error(`\n→ ${repo}: ${b.pkg} ficou sem binário nativo, rodando o install dele`);
+    const r = spawnSync(b.command, {
+      cwd: b.cwd,
+      env: withPrependedPathSegment(env, b.binDir),
+      stdio: "inherit",
+      shell: true,
+    });
+    if ((r.status ?? 1) !== 0) {
+      console.error(`Aviso: install de ${b.pkg} em ${repo} falhou (código ${r.status ?? 1})`);
+    }
+  }
 }
 
 /**

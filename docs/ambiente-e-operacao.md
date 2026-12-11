@@ -143,7 +143,7 @@ Os comandos de repo do hub também rodam dentro do dev, com o mesmo código do `
 | `branches [repo...]` (`br`) | igual ao `yarn branches` |
 | `open [repo...]` | igual ao `yarn open`: ativa no Source Control e substitui a lista |
 
-Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `switch` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega); se `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, o terminal sugere `install <repo>`. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
+Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `switch` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega), exceto quando `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, ou o repo já estava com dependências desatualizadas: aí o dev roda o `install` sozinho nesses repos (para o servidor, roda `yarn` e sobe de novo, mesmo que ele tenha caído com o código novo), como o `yarn pull` / `switch` / `sync` de fora fazem. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
 
 ### Como ler a saída do dev
 
@@ -177,6 +177,10 @@ Para uma exceção, configure `testCommandByRepo`. O override tem prioridade sob
 
 Sem TTY e **sem** `--all`, **sem** nomes e **sem** `REPOS_SKIP_PROMPT=1`, o `install` nos sub-repositórios **não roda** — evita travar builds após `yarn add` no hub.
 
+### Módulos nativos depois do `yarn`
+
+O yarn v1, quando o lockfile muda bastante, recopia pacotes do cache e apaga o binário que o script `install` deles tinha gerado (ex.: `canvas/build/Release/canvas.node`), sem rodar o script de novo porque a versão não mudou. Por isso, depois de todo `yarn` que o hub roda, ele procura pacotes no padrão node-pre-gyp (campo `binary` no `package.json`) sem o `.node` e roda o `install` deles com o Node do repo. Se falhar, só avisa.
+
 ### `yarn switch` — detalhes
 
 Para cada repositório:
@@ -188,6 +192,8 @@ Para cada repositório:
 5. Caso contrário → erro nesse item
 
 **Não** faz `fetch`, `pull`, stash nem force checkout.
+
+Se a troca mudou `package.json` ou `yarn.lock` de algum repo, ou se ele já estava com dependências desatualizadas (o "deps mudaram" do `ls`), roda o `yarn` nele em seguida (com o Node do repo), igual ao `switch` dentro do dev. Vale também para `yarn sync` e `yarn pull`.
 
 Códigos de saída:
 
@@ -204,12 +210,12 @@ Para cada repositório:
 4. Caso contrário → `git pull --ff-only` na branch atual
 5. Falha do git (inclui divergência sem fast-forward, sem upstream, etc.) → **erro** nesse item; o lote continua
 
-**Não** faz stash, merge não-ff, rebase nem force.
+**Não** faz stash, merge não-ff, rebase nem force. Como no `switch`, roda o `yarn` nos repos em que `package.json` ou `yarn.lock` mudaram.
 
 Códigos de saída:
 
 - `0` se todos tiveram sucesso
-- `1` se houve erro **ou** pulo (working tree sujo conta como falha parcial)
+- `1` se houve erro **ou** pulo (working tree sujo conta como falha parcial) ou se o `yarn` automático falhou
 
 ---
 

@@ -10,6 +10,7 @@ import {
   createLineSplitter,
   parseControlCommand,
   reposWithDependencyChanges,
+  trackDependencyChanges,
   HELP_TEXT,
   formatNotice,
   formatRuler,
@@ -382,8 +383,10 @@ describe("superviseCommands: operações de repo", () => {
     await done;
   });
 
-  it("pull sem repo vai em todos; checkout exige branch e repo", async () => {
+  it("pull sem repo vai em todos; switch exige branch e repo e instala deps que mudaram", async () => {
+    const installCmd = `"${process.execPath}" "${fixture}" crash 0`;
     const { ops, calls } = fakeOps({
+      installCommand: (repo) => (repo === "alpha" ? installCmd : null),
       checkout: (branch, repos) => {
         calls.push(["checkout", branch, repos]);
         return { okCount: 1, errorCount: 0, skippedCount: 0, depsChanged: repos };
@@ -394,6 +397,7 @@ describe("superviseCommands: operações de repo", () => {
       ops,
     );
     await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+    const [alpha] = pidsOf(out.read(), "alpha");
 
     input.write("pull\n");
     await waitFor(() => calls.some((c) => c[0] === "pull"));
@@ -413,7 +417,10 @@ describe("superviseCommands: operações de repo", () => {
       "feat/x",
       ["alpha"],
     ]);
-    await waitFor(() => /dependências mudaram em alpha: rode "install alpha"/.test(out.read()));
+    await waitFor(() => /dependências mudaram em alpha: instalando…/.test(out.read()));
+    await waitFor(() => /alpha: dependências instaladas\./.test(out.read()));
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 2);
+    await waitFor(() => !isAlive(alpha));
 
     input.write("br beta\n");
     await waitFor(() => /beta {2}main/.test(out.read()));
@@ -571,6 +578,55 @@ describe("reposWithDependencyChanges", () => {
       git(path.join(root, "code"), "commit", "-qam", "code");
 
       assert.deepEqual(reposWithDependencyChanges(before, root), ["deps"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("trackDependencyChanges devolve o resultado da operação e os repos com deps novas", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sup-track-"));
+    try {
+      const repo = path.join(root, "deps");
+      fs.mkdirSync(repo);
+      git(repo, "init", "-q");
+      git(repo, "config", "user.email", "t@t");
+      git(repo, "config", "user.name", "t");
+      fs.writeFileSync(path.join(repo, "yarn.lock"), "a");
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", "init");
+
+      const result = trackDependencyChanges(["deps"], root, () => {
+        fs.writeFileSync(path.join(repo, "yarn.lock"), "b");
+        git(repo, "commit", "-qam", "lock");
+        return { exitCode: 0 };
+      });
+      assert.deepEqual(result, { exitCode: 0, depsChanged: ["deps"] });
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("trackDependencyChanges inclui repo com deps já desatualizadas, mesmo sem mudança agora", () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), "sup-stale-"));
+    try {
+      const repo = path.join(root, "old");
+      fs.mkdirSync(path.join(repo, "node_modules"), { recursive: true });
+      git(repo, "init", "-q");
+      git(repo, "config", "user.email", "t@t");
+      git(repo, "config", "user.name", "t");
+      fs.writeFileSync(path.join(repo, "package.json"), "{}");
+      fs.writeFileSync(path.join(repo, "yarn.lock"), "a");
+      fs.writeFileSync(path.join(repo, ".gitignore"), "node_modules\n");
+      git(repo, "add", ".");
+      git(repo, "commit", "-qm", "init");
+      // install antigo: o marcador do yarn é mais velho que o lockfile
+      const integrity = path.join(repo, "node_modules", ".yarn-integrity");
+      fs.writeFileSync(integrity, "x");
+      const old = new Date(Date.now() - 60_000);
+      fs.utimesSync(integrity, old, old);
+
+      const result = trackDependencyChanges(["old"], root, () => ({ exitCode: 0 }));
+      assert.deepEqual(result.depsChanged, ["old"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
