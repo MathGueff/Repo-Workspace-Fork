@@ -17,19 +17,24 @@ const SELF = fileURLToPath(import.meta.url);
  */
 const HELP_ROWS = [
   "Servidores",
-  ["rs", "restart, r", "<repo...>", "reinicia o servidor"],
+  ["start", "up", "<repo...>", "sobe um servidor parado"],
   ["stop", "kill", "<repo...>", "para só esse servidor"],
-  ["start", "up", "<repo...>", "sobe de novo um servidor parado"],
+  ["restart", "rs, r", "<repo...>", "reinicia o servidor"],
   ["ls", "status, ps", "", "status de cada servidor, com git e dependências"],
   ["add", "", "<repo...>", "sobe um repo que não estava na seleção"],
+  ["remove", "rm", "<repo...>", "para e tira do dev (add sobe de novo)"],
   ["focus", "f", "<repo...> | all", "mostra só os logs desses repos (all volta tudo)"],
-  ["q", "quit, exit", "", "para todos (igual ao Ctrl+C)"],
+  ["quit", "q, ., exit", "", "para todos (igual ao Ctrl+C)"],
   "Repos",
-  ["install", "i", "<repo...>", "para, roda yarn e sobe de novo"],
-  ["pull", "", "[repo...]", "git pull --ff-only (sem repo = todos)"],
-  ["checkout", "co, switch", "<branch> <repo...>", "troca de branch"],
+  ["install", "i", "<repo...>", "yarn; no dev, para, instala e sobe de novo"],
+  ["test", "", "<repo...>", "roda a suíte (CI=1) sem parar o servidor"],
+  ["pull", "", "[repo...]", "fetch + pull --ff-only na branch atual"],
+  ["switch", "checkout, co", "<branch> <repo...>", "troca de branch"],
   ["sync", "", "<branch> <repo...>", "fetch + troca de branch + pull"],
-  ["branches", "br, branch", "[repo...]", "branch atual de cada repo (sem repo = todos)"],
+  ["create-branch", "cb", "<nova> <origem> <repo...>", "cria a branch a partir de origin/<origem>"],
+  ["branches", "br, branch", "[repo...]", "branch atual de cada repo"],
+  ["open", "", "[repo...]", "ativa no Source Control (substitui a lista)"],
+  "Ajuda",
   ["help", "h, ?", "[-i]", "abre esta ajuda numa janela (-i mostra no terminal)"],
 ];
 
@@ -53,7 +58,7 @@ export function formatHelp() {
     if (typeof row === "string") out.push("", `${row}:`);
     else out.push(line(row));
   }
-  out.push("", "<repo> aceita nome, prefixo único, número do `ls` ou `all`.");
+  out.push("", "<repo> aceita nome, prefixo único, número do `ls` ou `all` (repos do dev).");
   return out.join("\n");
 }
 

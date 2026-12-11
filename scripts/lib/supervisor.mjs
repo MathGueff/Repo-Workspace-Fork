@@ -8,7 +8,9 @@ import {
   reposNeedingYarnInstall,
   resolveDevCommand,
 } from "./dev.mjs";
-import { discoverWorkspaceRepos } from "./config.mjs";
+import { discoverPackageRepos, discoverWorkspaceRepos } from "./config.mjs";
+import { resolveTestCommand } from "./test.mjs";
+import { activateRepos } from "./workspace.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import {
   collectRepoInfo,
@@ -18,6 +20,8 @@ import {
 } from "./dev-status.mjs";
 import {
   checkoutRepos,
+  createBranchRepos,
+  discoverGitRepos,
   listBranches,
   pullRepos,
   runGit,
@@ -27,54 +31,64 @@ import {
 /**
  * Supervisor do `yarn dev`: sobe cada repo como processo próprio, com saída
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
- * (`rs core`, `stop core`, `start core`, `ls`, `q`) para mexer em um servidor
- * sem derrubar os outros. Também roda `install`, `pull`, `checkout`, `sync` e
- * `branches` nos repos do dev sem sair dele, e `add` sobe repos que ficaram de
- * fora da seleção. Ctrl+C (ou `q`) para todos e resolve com
- * `{ interrupted: true }`.
+ * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit`) para
+ * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
+ * do hub (`install`, `test`, `pull`, `switch`, `sync`, `create-branch`,
+ * `branches`, `open`) sem sair dele, nos repos do dev ou em qualquer outro do
+ * workspace. Ctrl+C (ou `q`) para todos e resolve com `{ interrupted: true }`.
  */
 
 const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
 
 const COMMAND_ALIASES = {
-  rs: "restart",
-  r: "restart",
-  restart: "restart",
-  stop: "stop",
-  kill: "stop",
   start: "start",
   up: "start",
+  stop: "stop",
+  kill: "stop",
+  restart: "restart",
+  rs: "restart",
+  r: "restart",
   ls: "status",
   ps: "status",
   status: "status",
+  add: "add",
+  remove: "remove",
+  rm: "remove",
+  focus: "focus",
+  f: "focus",
+  quit: "quit",
+  q: "quit",
+  ".": "quit",
+  exit: "quit",
   h: "help",
   "?": "help",
   help: "help",
-  q: "quit",
-  quit: "quit",
-  exit: "quit",
   install: "install",
   i: "install",
+  test: "test",
   pull: "pull",
-  checkout: "checkout",
-  co: "checkout",
-  switch: "checkout",
+  switch: "switch",
+  checkout: "switch",
+  co: "switch",
   sync: "sync",
+  "create-branch": "create-branch",
+  cb: "create-branch",
   branches: "branches",
   branch: "branches",
   br: "branches",
-  add: "add",
-  focus: "focus",
-  f: "focus",
+  open: "open",
 };
 
 const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
 
 /** Operações que não podem rodar duas ao mesmo tempo. */
-const REPO_OPS = new Set(["install", "pull", "checkout", "sync"]);
+const REPO_OPS = new Set(["install", "test", "pull", "switch", "sync", "create-branch", "open"]);
 
-/** Ações cujo primeiro argumento é a branch, não um repo. */
-const ACTIONS_WITH_BRANCH = new Set(["checkout", "sync"]);
+/** Quantos argumentos vêm antes dos repos (branch, nova + origem). */
+const LEADING_ARGS = { switch: ["<branch>"], sync: ["<branch>"], "create-branch": ["<nova>", "<origem>"] };
+
+/** Operações de repo que exigem repo explícito (as outras usam os do dev). */
+const NEEDS_TARGETS = new Set(["install", "test", "switch", "sync", "create-branch"]);
 
 /** Arquivos que, se mudarem num pull/checkout, pedem `install`. */
 export const DEPENDENCY_FILES = [
@@ -596,26 +610,29 @@ export function superviseCommands(descriptors, opts = {}) {
 
     /**
      * Roda um comando avulso (ex.: yarn) no repo, com saída prefixada.
+     * @param {{ name: string, cwd: string, env: NodeJS.ProcessEnv, prefix: string }} target
+     * @param {string} command
+     * @param {NodeJS.ProcessEnv} [extraEnv]
      * @returns {Promise<number>} exit code
      */
-    const runTask = (proc, command) =>
+    const runTask = (target, command, extraEnv = {}) =>
       new Promise((done) => {
         const child = spawn(command, {
-          cwd: proc.cwd,
-          env: proc.env,
+          cwd: target.cwd,
+          env: { ...target.env, ...extraEnv },
           shell: true,
           stdio: ["ignore", "pipe", "pipe"],
           windowsHide: true,
           detached: process.platform !== "win32",
         });
         tasks.add(child);
-        const emit = (line) => print(`${proc.prefix} ${line}`);
+        const emit = (line) => print(`${target.prefix} ${line}`);
         const out = createLineSplitter(emit);
         const err = createLineSplitter(emit);
         child.stdout?.on("data", (c) => out.push(c));
         child.stderr?.on("data", (c) => err.push(c));
         child.on("error", (e) =>
-          fail(`${proc.name}: falha ao iniciar ${command} (${e.message}).`),
+          fail(`${target.name}: falha ao iniciar ${command} (${e.message}).`),
         );
         child.on("close", (code) => {
           out.flush();
@@ -624,6 +641,35 @@ export function superviseCommands(descriptors, opts = {}) {
           done(code ?? 1);
         });
       });
+
+    /**
+     * Repo do dev (processo) ou de fora dele (só para tarefas avulsas).
+     * @param {string} name
+     */
+    const taskTarget = (name) => {
+      const proc = byName.get(name);
+      if (proc) return proc;
+      const d = ops?.taskTarget?.(name);
+      if (!d) return null;
+      return { ...d, prefix: paint(37, `[${name}]`) };
+    };
+
+    /** Install de um repo fora do dev: só roda o yarn. @param {string} name */
+    const installOutside = async (name) => {
+      const command = ops?.installCommand(name) ?? null;
+      const target = taskTarget(name);
+      if (!command || !target) {
+        warn(`${name}: sem package.json (Deno?), pulando install.`);
+        return;
+      }
+      act(`${name}: ${command}`);
+      const code = await runTask(target, command);
+      if (code !== 0) fail(`${name}: ${command} falhou (código ${code}).`);
+      else {
+        ops?.markInstalled?.(name);
+        ok(`${name}: dependências instaladas.`);
+      }
+    };
 
     const install = async (proc) => {
       const command = ops?.installCommand(proc.name) ?? null;
@@ -658,6 +704,26 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
+    /** Suítes de teste em paralelo (CI=1), sem parar os servidores. @param {string[]} repos */
+    const runTests = async (repos) => {
+      const runs = [];
+      for (const name of repos) {
+        const command = ops?.testCommand?.(name) ?? null;
+        const target = taskTarget(name);
+        if (!command || !target) {
+          warn(`${name}: sem suíte de testes, pulando.`);
+          continue;
+        }
+        act(`${name}: ${command}`);
+        runs.push(runTask(target, command, { CI: "1" }).then((code) => ({ name, code })));
+      }
+      const results = await Promise.all(runs);
+      if (shuttingDown) return;
+      results.forEach(({ name, code }) =>
+        code === 0 ? ok(`${name}: testes passaram.`) : fail(`${name}: testes falharam (código ${code}).`),
+      );
+    };
+
     /** Dá um tick para o aviso aparecer antes de uma operação síncrona de git. */
     const yieldToOutput = () => new Promise((r) => setTimeout(r, 0));
 
@@ -669,6 +735,49 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     /**
+     * Resolve repos para as operações de repo: `all`, números e nomes do dev
+     * primeiro; nome ou prefixo de outro repo do workspace também vale.
+     * @param {string[]} targets
+     * @param {string[]} pool repos do workspace aceitos por essa operação
+     */
+    const resolveRepoTargets = (targets, pool) => {
+      const outside = pool.filter((n) => !byName.has(n));
+      /** @type {string[]} */
+      const matched = [];
+      /** @type {string[]} */
+      const errors = [];
+      const add = (n) => {
+        if (!matched.includes(n)) matched.push(n);
+      };
+      for (const t of targets) {
+        const inDev = resolveTargets([t], names);
+        if (inDev.matched.length) {
+          inDev.matched.forEach(add);
+          continue;
+        }
+        const ambiguous = inDev.errors.find((e) => e.includes("ambíguo"));
+        if (ambiguous || /^\d+$/.test(t) || ["all", "*"].includes(t.toLowerCase())) {
+          errors.push(...inDev.errors);
+          continue;
+        }
+        const other = resolveTargets([t], outside);
+        other.matched.forEach(add);
+        errors.push(...other.errors);
+      }
+      return { matched, errors };
+    };
+
+    /** Repos do workspace que cada operação aceita além dos do dev. @param {string} action */
+    const poolFor = (action) => {
+      const list =
+        action === "install" || action === "test"
+          ? ops?.packageRepos?.()
+          : ops?.gitRepos?.();
+      return list ?? names;
+    };
+
+    /**
+     * Mesmos comandos do hub fora do dev (`yarn install`, `yarn sync`…).
      * @param {string} action
      * @param {string[]} args
      */
@@ -682,23 +791,16 @@ export function superviseCommands(descriptors, opts = {}) {
         return;
       }
 
-      let branch = null;
-      let targets = args;
-      if (ACTIONS_WITH_BRANCH.has(action)) {
-        [branch, ...targets] = args;
-        if (!branch || targets.length === 0) {
-          warn(`Uso: ${action} <branch> <repo...> (ou "all").`);
-          return;
-        }
-      } else if (targets.length === 0) {
-        if (action === "install") {
-          warn('Uso: install <repo...> (ou "all").');
-          return;
-        }
-        targets = ["all"];
+      const leading = LEADING_ARGS[action] ?? [];
+      const params = args.slice(0, leading.length);
+      let targets = args.slice(leading.length);
+      if (params.length < leading.length || (NEEDS_TARGETS.has(action) && targets.length === 0)) {
+        warn(`Uso: ${action} ${[...leading, "<repo...>"].join(" ")} (ou "all").`);
+        return;
       }
+      if (targets.length === 0) targets = ["all"];
 
-      const { matched, errors } = resolveTargets(targets, names);
+      const { matched, errors } = resolveRepoTargets(targets, poolFor(action));
       errors.forEach((e) => warn(e));
       if (matched.length === 0) return;
 
@@ -708,14 +810,19 @@ export function superviseCommands(descriptors, opts = {}) {
         return;
       }
 
-      opRunning = `${action} ${matched.join(" ")}`;
+      opRunning = [action, ...params, ...matched].join(" ");
       try {
         if (action === "install") {
           for (const name of matched) {
             if (shuttingDown) break;
             const proc = byName.get(name);
             if (proc) await install(proc);
+            else await installOutside(name);
           }
+          return;
+        }
+        if (action === "test") {
+          await runTests(matched);
           return;
         }
 
@@ -728,8 +835,11 @@ export function superviseCommands(descriptors, opts = {}) {
         let result;
         block(opRunning, () => {
           if (action === "pull") result = ops.pull(matched, log);
-          else if (action === "checkout") result = ops.checkout(branch, matched, log);
-          else if (action === "sync") result = ops.sync(branch, matched, log);
+          else if (action === "switch") result = ops.checkout(params[0], matched, log);
+          else if (action === "sync") result = ops.sync(params[0], matched, log);
+          else if (action === "create-branch") {
+            result = ops.createBranch?.(params[0], params[1], matched, log);
+          } else if (action === "open") result = ops.open?.(matched, log);
         });
         hintDependencyChanges(result?.depsChanged);
       } catch (e) {
@@ -771,6 +881,40 @@ export function superviseCommands(descriptors, opts = {}) {
         }
         act(`adicionando ${name}…`);
         start(addProc(d));
+      }
+    };
+
+    /** Para e tira repos do dev; voltam a ficar disponíveis para o `add`. */
+    const removeRepos = async (targets) => {
+      if (shuttingDown) return;
+      if (targets.length === 0) {
+        warn('Uso: remove <repo...> (ou "all").');
+        return;
+      }
+      const { matched, errors } = resolveTargets(targets, names);
+      errors.forEach((e) => warn(e));
+      for (const name of matched) {
+        const proc = byName.get(name);
+        if (!proc) continue;
+        if (proc.busy) {
+          warn(`${name}: install em andamento, aguarde.`);
+          continue;
+        }
+        act(`removendo ${name} do dev…`);
+        proc.restartAfterStop = false;
+        await stop(proc);
+        const i = procs.indexOf(proc);
+        if (i >= 0) {
+          procs.splice(i, 1);
+          names.splice(i, 1);
+        }
+        byName.delete(name);
+        if (focused?.has(name)) {
+          focused.delete(name);
+          if (focused.size === 0) focused = null;
+          refreshPrompt();
+        }
+        ok(`${name} saiu do dev ("add ${name}" sobe de novo).`);
       }
     };
 
@@ -835,6 +979,9 @@ export function superviseCommands(descriptors, opts = {}) {
         case "add":
           addRepos(targets);
           return;
+        case "remove":
+          removeRepos(targets);
+          return;
         case "focus":
           setFocus(targets);
           return;
@@ -844,9 +991,9 @@ export function superviseCommands(descriptors, opts = {}) {
         case "branches":
           if (!ops) warn('"branches" não está disponível aqui.');
           else {
-            const { matched, errors } = resolveTargets(
+            const { matched, errors } = resolveRepoTargets(
               targets.length ? targets : ["all"],
-              names,
+              poolFor("branches"),
             );
             errors.forEach((e) => warn(e));
             if (matched.length) {
@@ -940,7 +1087,10 @@ export function superviseCommands(descriptors, opts = {}) {
             ? Object.keys(COMMAND_ALIASES)
             : COMMAND_ALIASES[tokens[0].toLowerCase()] === "add"
               ? addable()
-              : [...names, "all"];
+              : REPO_OPS.has(COMMAND_ALIASES[tokens[0].toLowerCase()]) ||
+                  COMMAND_ALIASES[tokens[0].toLowerCase()] === "branches"
+                ? [...new Set([...names, ...poolFor(COMMAND_ALIASES[tokens[0].toLowerCase()]), "all"])]
+                : [...names, "all"];
         const hits = pool.filter((c) => c.startsWith(last));
         return [hits.length ? hits : pool, last];
       },
@@ -971,6 +1121,12 @@ export function superviseCommands(descriptors, opts = {}) {
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
  *   sync: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
+ *   createBranch?: (newBranch: string, source: string, repos: string[], log: (line: string) => void) => RepoOpResult,
+ *   open?: (repos: string[], log: (line: string) => void) => unknown,
+ *   testCommand?: (repo: string) => string | null,
+ *   taskTarget?: (repo: string) => { name: string, cwd: string, env: NodeJS.ProcessEnv } | null,
+ *   gitRepos?: () => string[],
+ *   packageRepos?: () => string[],
  * }} RepoOps
  */
 
@@ -1046,12 +1202,14 @@ export function reposWithDependencyChanges(before, root) {
 }
 
 /**
- * Operações de repo que o supervisor expõe, ligadas à raiz e ao git.
+ * Operações de repo que o supervisor expõe: as mesmas funções dos comandos
+ * do hub (`yarn install`, `yarn sync`…), com saída no terminal do dev.
  *
  * @param {string} root
+ * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[], testCommandByRepo?: Record<string, string> }} [config]
  * @returns {RepoOps}
  */
-export function buildRepoOps(root = ROOT) {
+export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, ignore: [] }) {
   /** @param {string[]} repos @param {() => RepoOpResult} fn */
   const trackDeps = (repos, fn) => {
     const before = new Map(repos.map((n) => [n, headOf(path.join(root, n))]));
@@ -1071,6 +1229,23 @@ export function buildRepoOps(root = ROOT) {
       ),
     sync: (branch, repos, log) =>
       trackDeps(repos, () => syncRepos({ branch, repos, reposRoot: root, log })),
+    createBranch: (newBranch, sourceBranch, repos, log) =>
+      createBranchRepos({ newBranch, sourceBranch, repos, reposRoot: root, log }),
+    open: (repos, log) => {
+      const r = activateRepos(repos, root);
+      log(`Source Control: ${r.activated.join(", ") || "nenhum"} (lista substituída).`);
+      if (r.skipped.length) log(`ignorados (não são git): ${r.skipped.join(", ")}`);
+      if (r.failed.length) log(`falharam: ${r.failed.join(", ")}`);
+      log("Repos removidos da lista só somem do painel após Reload Window.");
+      return r;
+    },
+    testCommand: (repo) => resolveTestCommand(repo, config, root),
+    taskTarget: (repo) => {
+      const [d] = buildParallelCommands([{ repo, command: "" }], config, root);
+      return d ? { name: repo, cwd: d.cwd, env: d.env } : null;
+    },
+    gitRepos: () => discoverGitRepos(root, config.ignore ?? []),
+    packageRepos: () => discoverPackageRepos(config, root),
   };
 }
 
@@ -1084,7 +1259,7 @@ export function buildRepoOps(root = ROOT) {
 export function runDevSupervised(entries, config, root = ROOT, opts = {}) {
   const descriptors = buildParallelCommands(entries, config, root);
   return superviseCommands(descriptors, {
-    ops: buildRepoOps(root),
+    ops: buildRepoOps(root, config),
     catalog: buildDevCatalog(config, root),
     ...opts,
   });

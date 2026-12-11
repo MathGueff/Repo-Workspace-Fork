@@ -34,10 +34,16 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand("i core").action, "install");
     assert.equal(parseControlCommand("pull").action, "pull");
     assert.deepEqual(parseControlCommand("co main core"), {
-      action: "checkout",
+      action: "switch",
       targets: ["main", "core"],
     });
-    assert.equal(parseControlCommand("switch main core").action, "checkout");
+    assert.equal(parseControlCommand("checkout main core").action, "switch");
+    assert.equal(parseControlCommand("r core").action, "restart");
+    assert.equal(parseControlCommand(".").action, "quit");
+    assert.equal(parseControlCommand("rm core").action, "remove");
+    assert.equal(parseControlCommand("cb feat/x main core").action, "create-branch");
+    assert.equal(parseControlCommand("test core").action, "test");
+    assert.equal(parseControlCommand("open").action, "open");
     assert.equal(parseControlCommand("sync main all").action, "sync");
     assert.equal(parseControlCommand("br").action, "branches");
   });
@@ -106,15 +112,22 @@ describe("HELP_TEXT", () => {
     const lines = HELP_TEXT.split("\n");
     assert.match(lines[0], /^ {2}Comando +Alias +Parâmetros +Descrição$/);
     const col = (label) => lines[0].indexOf(label);
-    const co = lines.find((l) => l.trimStart().startsWith("checkout"));
-    assert.equal(co.indexOf("co, switch"), col("Alias"));
+    const co = lines.find((l) => l.trimStart().startsWith("switch"));
+    assert.equal(co.indexOf("checkout, co"), col("Alias"));
     assert.equal(co.indexOf("<branch> <repo...>"), col("Parâmetros"));
     assert.equal(co.indexOf("troca de branch"), col("Descrição"));
     assert.doesNotMatch(HELP_TEXT, /Pull\/checkout não reiniciam/);
   });
 
+  it("servidores na ordem start, stop, restart, ls, add, remove, focus, quit", () => {
+    const order = ["start", "stop", "restart", "ls", "add", "remove", "focus", "quit"];
+    const at = order.map((c) => HELP_TEXT.search(new RegExp(`^ {2}${c} `, "m")));
+    assert.ok(at.every((i) => i > 0));
+    assert.deepEqual([...at].sort((a, b) => a - b), at);
+  });
+
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["restart", "r", "kill", "up", "ps", "i", "co", "switch", "br", "quit"]) {
+    for (const alias of ["rs", "r", "kill", "up", "ps", "rm", "i", "co", "checkout", "cb", "br", "q", "."]) {
       assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
     }
   });
@@ -391,7 +404,7 @@ describe("superviseCommands: operações de repo", () => {
     await waitFor(() => /Resumo: ok/.test(out.read()));
 
     input.write("checkout main\n");
-    await waitFor(() => /Uso: checkout <branch> <repo\.\.\.>/.test(out.read()));
+    await waitFor(() => /Uso: switch <branch> <repo\.\.\.>/.test(out.read()));
 
     input.write("co feat/x al\n");
     await waitFor(() => calls.some((c) => c[0] === "checkout"));
@@ -596,5 +609,90 @@ describe("superviseCommands: ls", () => {
       text,
       /feat\/x ↓3 ↑1 · ● 2 alterados · ⚠ deps mudaram: rode install alpha · ⚠ subiu em main: rs alpha/,
     );
+  });
+});
+
+describe("superviseCommands: remove", () => {
+  it("para e tira o repo do dev; add sobe de novo", async () => {
+    const catalog = {
+      available: () => ["alpha", "beta"],
+      describe: (name) => descriptor(name),
+    };
+    const { input, out, done } = startSupervisor(
+      [descriptor("alpha"), descriptor("beta")],
+      null,
+      catalog,
+    );
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+    const [alpha] = pidsOf(out.read(), "alpha");
+    const [beta] = pidsOf(out.read(), "beta");
+
+    input.write("rm be\n");
+    await waitFor(() => /beta saiu do dev \("add beta" sobe de novo\)/.test(out.read()));
+    await waitFor(() => !isAlive(beta));
+    assert.equal(isAlive(alpha), true);
+
+    input.write("ls\n");
+    await waitFor(() => /Adicione novos repositórios com add <repo>/.test(out.read()));
+    const ls = out.read().slice(out.read().lastIndexOf("── ls"));
+    assert.doesNotMatch(ls, /beta/);
+
+    input.write("add beta\n");
+    await waitFor(() => pidsOf(out.read(), "beta").length === 2);
+    input.write(".\n");
+    const result = await done;
+    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
+  });
+});
+
+describe("superviseCommands: comandos do hub", () => {
+  it("aceita repos fora do dev e roda test, create-branch e open", async () => {
+    const node = `"${process.execPath}" "${fixture}"`;
+    const { ops, calls } = fakeOps({
+      gitRepos: () => ["alpha", "zeta"],
+      packageRepos: () => ["alpha", "zeta"],
+      testCommand: (repo) => `${node} crash ${repo === "alpha" ? 0 : 1}`,
+      taskTarget: (repo) => ({ name: repo, cwd: here, env: process.env }),
+      createBranch: (nova, origem, repos) => {
+        calls.push(["create-branch", nova, origem, repos]);
+        return { okCount: repos.length, errorCount: 0, skippedCount: 0 };
+      },
+      open: (repos, log) => {
+        calls.push(["open", repos]);
+        log("Source Control: ok");
+      },
+    });
+    const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    const [alpha] = pidsOf(out.read(), "alpha");
+
+    input.write("pull zeta\n");
+    await waitFor(() => calls.some((c) => c[0] === "pull"));
+    assert.deepEqual(calls.find((c) => c[0] === "pull"), ["pull", ["zeta"]]);
+
+    input.write("pull nope\n");
+    await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
+
+    input.write("cb feat/x main zeta 1\n");
+    await waitFor(() => calls.some((c) => c[0] === "create-branch"));
+    assert.deepEqual(calls.find((c) => c[0] === "create-branch"), [
+      "create-branch",
+      "feat/x",
+      "main",
+      ["zeta", "alpha"],
+    ]);
+
+    input.write("open\n");
+    await waitFor(() => calls.some((c) => c[0] === "open"));
+    assert.deepEqual(calls.find((c) => c[0] === "open"), ["open", ["alpha"]]);
+
+    input.write("test alpha zeta\n");
+    await waitFor(() => /zeta: testes falharam \(código 1\)/.test(out.read()));
+    assert.match(out.read(), /alpha: testes passaram/);
+    assert.equal(isAlive(alpha), true, "test não para o servidor");
+    assert.equal(pidsOf(out.read(), "alpha").length, 1);
+
+    input.write("q\n");
+    await done;
   });
 });

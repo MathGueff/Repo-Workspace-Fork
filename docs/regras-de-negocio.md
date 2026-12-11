@@ -14,5 +14,5 @@
 6. Sem `deno` no PATH, seleção com comando Deno falha antes do paralelo.
 7. Ctrl+C (ou `q`) no `dev` / fase `dev` do `setup` para todos os servidores e encerra, sem reescolha. Mudar a seleção em execução é com `add` / `stop`.
 8. Parar um servidor mata a árvore de processos inteira (`taskkill /T /F` no Windows; grupo de processos nos demais).
-9. `install` dentro do dev para o servidor antes do `yarn` e só o sobe de novo se o `yarn` passar. `pull` / `checkout` / `sync` não reiniciam o servidor e seguem as regras de `yarn pull` / `switch` / `sync` (sujo → pulado; sem stash, rebase ou force).
-10. Só uma operação de repo (`install`, `pull`, `checkout`, `sync`) roda por vez dentro do dev.
+9. `install` dentro do dev para o servidor antes do `yarn` e só o sobe de novo se o `yarn` passar. `pull` / `switch` / `sync` / `create-branch` não reiniciam o servidor e seguem as regras de `yarn pull` / `switch` / `sync` (sujo → pulado; sem stash, rebase ou force).
+10. Só uma operação de repo (`install`, `test`, `pull`, `switch`, `sync`, `create-branch`, `open`) roda por vez dentro do dev. `test` não para o servidor; `install` de um repo fora do dev só roda o `yarn`.

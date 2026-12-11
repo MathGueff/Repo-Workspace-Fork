@@ -115,30 +115,34 @@ Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal.
 
 | Comando | Efeito |
 |---|---|
-| `rs <repo>` (`restart`, `r`) | reinicia o servidor (mata a árvore de processos e sobe de novo) |
-| `stop <repo>` (`kill`) | para só esse servidor |
 | `start <repo>` (`up`) | sobe de novo um servidor parado ou que caiu |
+| `stop <repo>` (`kill`) | para só esse servidor |
+| `restart <repo>` (`rs`, `r`) | reinicia o servidor (mata a árvore de processos e sobe de novo) |
 | `ls` (`status`, `ps`) | lista cada servidor com número, estado, pid, tempo no ar, reinícios, queda (código e horário) e o que está rodando nele (install); embaixo, a branch, commits atrás/à frente do upstream (sem fetch: vale o último pull), arquivos alterados, dependências desatualizadas e branch trocada desde que o servidor subiu |
 | `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (`add` sem repo lista os que estão fora; Tab completa) |
+| `remove <repo...>` (`rm`) | para o servidor e tira o repo do dev; ele volta para a lista do `add` |
 | `focus <repo...>` (`f`) | mostra só os logs desses repos; `focus all` volta a mostrar todos e `focus` sozinho diz o que está em foco |
-| `q` (`quit`, `exit`) | para todos, igual ao Ctrl+C |
+| `quit` (`q`, `.`, `exit`) | para todos, igual ao Ctrl+C |
 | `help` (`h`, `?`) | abre a ajuda numa janela própria do Windows, já no tamanho da tabela (fecha com qualquer tecla); `help -i` mostra no próprio terminal. Fora do Windows, ou sem terminal interativo, mostra no terminal |
 
 `<repo>` aceita o nome, um prefixo único (`rs ux`), o número do `ls` (`rs 2`) ou `all`; dá para passar vários (`rs core mailer`). Tab completa comandos e nomes. Quando um servidor cai sozinho, o terminal avisa com o código de saída e a dica `rs <repo>`, e os outros continuam no ar.
 
 O `add` usa o mesmo comando (`yarn dev` ou `deno task dev`) e a mesma versão de Node que o repo teria se fosse marcado no menu.
 
-Também dá para mexer nos repos do dev sem sair dele:
+Os comandos de repo do hub também rodam dentro do dev, com o mesmo código do `yarn <comando>` de fora. Aceitam os repos do dev (nome, prefixo, número do `ls` ou `all`) e também qualquer outro repo do workspace pelo nome ou prefixo; sem repo, usam os do dev. `dev` e `setup` não têm equivalente: dentro do dev, use `add`.
 
 | Comando | Efeito |
 |---|---|
-| `install <repo...>` (`i`) | para o servidor, roda `yarn` com a versão de Node do repo e sobe de novo; se o `yarn` falhar, o servidor fica parado (`start <repo>` sobe mesmo assim). Repos só-Deno são pulados |
-| `pull [repo...]` | igual ao `yarn pull` (`fetch` + `pull --ff-only`); sem repo, vai em todos do dev |
-| `checkout <branch> <repo...>` (`co`, `switch`) | igual ao `yarn switch` |
+| `install <repo...>` (`i`) | roda `yarn` com a versão de Node do repo. Se o repo está no dev, para o servidor antes e sobe de novo depois; se o `yarn` falhar, o servidor fica parado (`start <repo>` sobe mesmo assim). Repos só-Deno são pulados |
+| `test <repo...>` | igual ao `yarn test`: roda a suíte com `CI=1` e a versão de Node do repo, sem parar o servidor; avisa no fim quem passou e quem falhou |
+| `pull [repo...]` | igual ao `yarn pull` (`fetch` + `pull --ff-only`) |
+| `switch <branch> <repo...>` (`checkout`, `co`) | igual ao `yarn switch` |
 | `sync <branch> <repo...>` | igual ao `yarn sync` (fetch + troca de branch + pull) |
-| `branches [repo...]` (`br`) | branch atual de cada repo |
+| `create-branch <nova> <origem> <repo...>` (`cb`) | igual ao `yarn create-branch` (parte de `origin/<origem>`) |
+| `branches [repo...]` (`br`) | igual ao `yarn branches` |
+| `open [repo...]` | igual ao `yarn open`: ativa no Source Control e substitui a lista |
 
-Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `checkout` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega); se `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, o terminal sugere `install <repo>`. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
+Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `switch` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega); se `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, o terminal sugere `install <repo>`. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
 
 ### Como ler a saída do dev
 
@@ -147,7 +151,7 @@ Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem 
 - Servidor que **cai sozinho** sai numa linha inteira com fundo vermelho (`✖ core saiu (código 1)…`).
 - Com `focus`, os logs dos outros repos ficam ocultos, mas os avisos ` DEV ` (crash, parado, install) continuam aparecendo. O prompt vira `dev[core]>` e o `ls` marca os ocultos. As últimas 100 linhas de cada repo oculto ficam guardadas e são mostradas entre réguas quando ele volta ao foco.
 - "Deps mudaram" compara o lockfile com o que está em `node_modules`: depois de um `install` pelo dev vale o conteúdo (marcador `node_modules/.agx-deps-hash`), então um checkout que volta ao mesmo lockfile não acusa nada; sem esse marcador, compara a data do lockfile com a do `.yarn-integrity` / `.package-lock.json`.
-- Respostas de comando (`ls`, `help`, `branches`, `pull`, `checkout`, `sync`) saem entre réguas `── comando ───`, para não se misturarem com logs que chegam no meio.
+- Respostas de comando (`ls`, `help`, `branches`, `pull`, `switch`, `sync`, `create-branch`, `open`) saem entre réguas `── comando ───`, para não se misturarem com logs que chegam no meio.
 
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 

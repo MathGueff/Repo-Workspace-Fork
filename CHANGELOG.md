@@ -9,6 +9,7 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
+- Dentro do `yarn dev`, os comandos de repo do hub ficam disponíveis com o mesmo código de fora: `test`, `create-branch` (`cb`) e `open` entram junto de `install`, `pull`, `switch`, `sync` e `branches`, e todos aceitam repos fora do dev. Novo `remove` (`rm`) tira um repo do dev; `restart` vira o nome principal (`rs`, `r`), `quit` ganha o alias `.` e `checkout` vira alias de `switch`. A ajuda lista os servidores na ordem start, stop, restart, ls, add, remove, focus, quit.
 - `ls` dentro do `yarn dev` mostra, além do estado e pid, tempo no ar, reinícios e queda (código e horário) de cada servidor, mais branch, atrás/à frente do upstream, arquivos alterados, dependências desatualizadas e branch trocada desde o start.
 - `help` dentro do `yarn dev` abre a ajuda numa janela de console própria (Windows), dimensionada para a tabela; `help -i` mantém a ajuda no terminal, que também é o fallback quando a janela não abre.
 - `focus <repo...>` / `focus all` dentro do `yarn dev`: mostra só os logs dos repos escolhidos, mantendo os avisos ` DEV `; o prompt indica o foco e as últimas 100 linhas de cada repo oculto são reexibidas ao voltar ao foco.

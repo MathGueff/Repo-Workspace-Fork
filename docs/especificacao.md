@@ -18,7 +18,7 @@
 
 ## Supervisor do `dev` (`dev` / fase `dev` do `setup`)
 
-Cada repo roda como árvore de processos própria, com saída prefixada no mesmo terminal. Enquanto roda, aceita comandos: `rs`, `stop`, `start`, `ls`, `add` (servidores) e `install`, `pull`, `checkout`, `sync`, `branches` (repos). Ctrl+C ou `q` para todos e encerra com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
+Cada repo roda como árvore de processos própria, com saída prefixada no mesmo terminal. Enquanto roda, aceita comandos: `start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit` (servidores) e os comandos de repo do hub, `install`, `test`, `pull`, `switch`, `sync`, `create-branch`, `branches`, `open`, que aceitam também repos fora do dev. Ctrl+C ou `q` para todos e encerra com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
 
 ## Runtimes
 
