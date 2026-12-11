@@ -442,7 +442,7 @@ describe("superviseCommands: add", () => {
     const [alpha] = pidsOf(out.read(), "alpha");
 
     input.write("ls\n");
-    await waitFor(() => /Adicione novos repositórios com add <repo>/.test(out.read()));
+    await waitFor(() => /Dica: adicione novos repositórios com add <repo>/.test(out.read()));
 
     input.write("add alpha\n");
     await waitFor(() => /alpha já está no dev/.test(out.read()));
@@ -691,7 +691,7 @@ describe("superviseCommands: remove", () => {
     assert.equal(isAlive(alpha), true);
 
     input.write("ls\n");
-    await waitFor(() => /Adicione novos repositórios com add <repo>/.test(out.read()));
+    await waitFor(() => /Dica: adicione novos repositórios com add <repo>/.test(out.read()));
     const ls = out.read().slice(out.read().lastIndexOf("── ls"));
     assert.doesNotMatch(ls, /beta/);
 

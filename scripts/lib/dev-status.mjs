@@ -321,7 +321,7 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
   });
 
   if (snapshot.addable.length) {
-    lines.push(gray("  Adicione novos repositórios com add <repo>"));
+    lines.push(gray("  Dica: adicione novos repositórios com add <repo>"));
   }
   return lines;
 }

@@ -152,7 +152,7 @@ describe("formatStatusLines", () => {
       "      feat/x · ● 1 alterado · ⚠ sem node_modules: rode install core · ⚠ subiu em main: rs core",
       "   2. server  caiu (código 1) às 10:42",
       "      main sem upstream",
-      "  Adicione novos repositórios com add <repo>",
+      "  Dica: adicione novos repositórios com add <repo>",
     ]);
   });
 
