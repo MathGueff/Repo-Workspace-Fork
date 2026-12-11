@@ -65,7 +65,8 @@ Todos os comandos abaixo são executados na **raiz do hub**.
 | Trocar de branch nos clones git | `yarn switch <branch>` |
 | Atualizar clones com `git pull --ff-only` | `yarn pull` |
 | Nomes explícitos (qualquer modo yarn) | `yarn run install -- -- api web` ou `yarn test -- api web` |
-| Switch sem menu | `yarn switch main -- core api` ou `yarn switch production -- --all` |
+| Switch sem menu (repos antes da branch) | `yarn switch core api main` ou `yarn switch --all production` |
+| Sync / create-branch sem menu | `yarn sync core api main` · `yarn create-branch core api feature/x main` |
 | Pull sem menu | `yarn pull -- core api` ou `yarn pull -- --all` |
 
 Equivalentes: `yarn repos:install`, `yarn repos:dev`, `yarn repos:test`, `yarn repos:setup`, `yarn repos:open`, `yarn repos:pull`.
@@ -129,16 +130,16 @@ Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal.
 
 O `add` usa o mesmo comando (`yarn dev` ou `deno task dev`) e a mesma versão de Node que o repo teria se fosse marcado no menu.
 
-Os comandos de repo do hub também rodam dentro do dev, com o mesmo código do `yarn <comando>` de fora. Aceitam os repos do dev (nome, prefixo, número do `ls` ou `all`) e também qualquer outro repo do workspace pelo nome ou prefixo; sem repo, usam os do dev. `dev` e `setup` não têm equivalente: dentro do dev, use `add`.
+Os comandos de repo do hub também rodam dentro do dev, com o mesmo código do `yarn <comando>` de fora. Aceitam os repos do dev (nome, prefixo, número do `ls` ou `all`) e também qualquer outro repo do workspace pelo nome ou prefixo; sem repo, usam os do dev. Como fora, os repos vêm antes da branch: `sync core main`, `cb core feat/x main`. `dev` e `setup` não têm equivalente: dentro do dev, use `add`.
 
 | Comando | Efeito |
 |---|---|
 | `install <repo...>` (`i`) | roda `yarn` com a versão de Node do repo. Se o repo está no dev, para o servidor antes e sobe de novo depois; se o `yarn` falhar, o servidor fica parado (`start <repo>` sobe mesmo assim). Repos só-Deno são pulados |
 | `test <repo...>` | igual ao `yarn test`: roda a suíte com `CI=1` e a versão de Node do repo, sem parar o servidor; avisa no fim quem passou e quem falhou |
 | `pull [repo...]` | igual ao `yarn pull` (`fetch` + `pull --ff-only`) |
-| `switch <branch> <repo...>` (`checkout`, `co`) | igual ao `yarn switch` |
-| `sync <branch> <repo...>` | igual ao `yarn sync` (fetch + troca de branch + pull) |
-| `create-branch <nova> <origem> <repo...>` (`cb`) | igual ao `yarn create-branch` (parte de `origin/<origem>`) |
+| `switch <repo...> <branch>` (`checkout`, `co`) | igual ao `yarn switch` |
+| `sync <repo...> <branch>` | igual ao `yarn sync` (fetch + troca de branch + pull) |
+| `create-branch <repo...> <nova> <origem>` (`cb`) | igual ao `yarn create-branch` (parte de `origin/<origem>`) |
 | `branches [repo...]` (`br`) | igual ao `yarn branches` |
 | `open [repo...]` | igual ao `yarn open`: ativa no Source Control e substitui a lista |
 

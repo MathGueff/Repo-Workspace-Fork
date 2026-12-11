@@ -97,10 +97,9 @@ describe("parseArgs", () => {
       "node",
       "x",
       "sync",
-      "main",
-      "--",
       "core",
       "nexus",
+      "main",
     ]);
     assert.equal(parsed.mode, "sync");
     assert.equal(parsed.branch, "main");
@@ -112,13 +111,14 @@ describe("parseArgs", () => {
       "node",
       "x",
       "switch",
-      "main",
-      "--",
+      "--all",
       "core",
       "api",
+      "main",
     ]);
     assert.equal(parsed.mode, "switch");
     assert.equal(parsed.branch, "main");
+    assert.equal(parsed.all, true);
     assert.deepEqual(parsed.cliRepos, ["core", "api"]);
   });
 
@@ -177,11 +177,10 @@ describe("parseArgs", () => {
       "node",
       "x",
       "switch",
-      "main",
       "--root=/hub",
       "--config=/cfg.json",
-      "--",
       "api",
+      "main",
     ]);
     assert.equal(parsed.branch, "main");
     assert.equal(parsed.root, "/hub");
@@ -212,16 +211,40 @@ describe("parseArgs", () => {
       "node",
       "x",
       "create-branch",
-      "feature/x",
-      "main",
-      "--",
       "core",
       "nexus",
+      "feature/x",
+      "main",
     ]);
     assert.equal(parsed.mode, "create-branch");
     assert.equal(parsed.newBranch, "feature/x");
     assert.equal(parsed.sourceBranch, "main");
     assert.deepEqual(parsed.cliRepos, ["core", "nexus"]);
+  });
+
+  it("só a branch, sem repos, abre o menu", () => {
+    const parsed = parseArgs(["node", "x", "sync", "main"]);
+    assert.equal(parsed.branch, "main");
+    assert.deepEqual(parsed.cliRepos, []);
+    const cb = parseArgs(["node", "x", "create-branch", "feature/x", "main"]);
+    assert.equal(cb.newBranch, "feature/x");
+    assert.equal(cb.sourceBranch, "main");
+    assert.deepEqual(cb.cliRepos, []);
+  });
+
+  it("parseia create-branch com repos e --from", () => {
+    const parsed = parseArgs([
+      "node",
+      "x",
+      "create-branch",
+      "core",
+      "feature/x",
+      "-f",
+      "production",
+    ]);
+    assert.equal(parsed.newBranch, "feature/x");
+    assert.equal(parsed.sourceBranch, "production");
+    assert.deepEqual(parsed.cliRepos, ["core"]);
   });
 
   it("parseia create-branch com --from", () => {
