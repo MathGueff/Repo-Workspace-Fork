@@ -9,7 +9,8 @@ e este projeto adere ao [Versionamento Semântico](https://semver.org/lang/pt-BR
 
 ### Adicionado
 
-- `add <repo...>` dentro do `yarn dev` / fase `dev` do `yarn setup`: sobe um repo que ficou fora da seleção sem reiniciar os outros; `ls` lista os que estão fora.
+- Saída do supervisor do `dev` separada dos logs dos servidores: selo ` DEV ` com fundo, horário e ícone/cor por tipo (`▶` `✔` `⚠` `✖` `■`), linha inteira em vermelho quando um servidor cai e respostas de `ls` / `help` / `branches` / `pull` / `checkout` / `sync` entre réguas. Eventos de ciclo de vida (`parado`, `saiu`) passam a usar o selo em vez do prefixo do repo.
+- `add <repo...>` dentro do `yarn dev` / fase `dev` do `yarn setup`: sobe um repo que ficou fora da seleção sem reiniciar os outros; `add` sem repo lista os que estão fora.
 - Dentro do `yarn dev` / fase `dev` do `yarn setup`: `install <repo>` (para o servidor, roda `yarn` e sobe de novo), `pull [repo...]`, `checkout <branch> <repo...>`, `sync <branch> <repo...>` e `branches`, reaproveitando as regras do `yarn pull` / `yarn switch` / `yarn sync`. Depois de pull/checkout/sync, sugere `install` quando arquivos de dependência mudaram.
 - `yarn dev` / fase `dev` do `yarn setup` passam a rodar sob um supervisor próprio no lugar do `concurrently`: enquanto os servidores rodam, `rs <repo>`, `stop <repo>`, `start <repo>` e `ls` reiniciam, param, sobem ou listam um servidor sem derrubar os outros (mata a árvore de processos, com `taskkill /T` no Windows). Ctrl+C ou `q` para todos e encerra direto, sem a pergunta de reescolha (a seleção muda em execução com `add` / `stop`).
 - Comando `yarn pull` (`repos:pull`): `git pull --ff-only` em lote nos clones com `.git`, com a mesma UX de seleção do `yarn switch` (menu, `--all` ou nomes na CLI). Working tree sujo pula o repo; HEAD detached ou falha de pull (incl. sem fast-forward) conta como erro naquele item; sem stash, rebase ou force.

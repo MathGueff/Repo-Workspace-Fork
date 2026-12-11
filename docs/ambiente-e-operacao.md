@@ -119,7 +119,7 @@ Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal.
 | `stop <repo>` (`kill`) | para só esse servidor |
 | `start <repo>` (`up`) | sobe de novo um servidor parado ou que caiu |
 | `ls` (`status`, `ps`) | lista cada servidor com o número, o estado e o pid |
-| `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (o `ls` lista os que estão fora) |
+| `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (`add` sem repo lista os que estão fora; Tab completa) |
 | `q` (`quit`, `exit`) | para todos, igual ao Ctrl+C |
 | `help` | mostra a ajuda |
 
@@ -138,6 +138,13 @@ Também dá para mexer nos repos do dev sem sair dele:
 | `branches [repo...]` (`br`) | branch atual de cada repo |
 
 Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `checkout` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega); se `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, o terminal sugere `install <repo>`. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
+
+### Como ler a saída do dev
+
+- Linhas `[repo] …` são a saída do próprio servidor (cor por repo).
+- Linhas com o selo **` DEV `** (preto sobre ciano) são do supervisor, sempre com o horário (`HH:MM:SS`) e um ícone por tipo: `▶` ação em andamento, `✔` sucesso, `⚠` aviso ou uso errado, `✖` erro, `■` servidor parado.
+- Servidor que **cai sozinho** sai numa linha inteira com fundo vermelho (`✖ core saiu (código 1)…`).
+- Respostas de comando (`ls`, `help`, `branches`, `pull`, `checkout`, `sync`) saem entre réguas `── comando ───`, para não se misturarem com logs que chegam no meio.
 
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 

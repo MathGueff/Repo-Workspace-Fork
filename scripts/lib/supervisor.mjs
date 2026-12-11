@@ -75,24 +75,53 @@ export const DEPENDENCY_FILES = [
   "deno.lock",
 ];
 
-export const HELP_TEXT = [
-  "Servidores:",
-  "  rs <repo...>                 reinicia (alias: restart, r)",
-  "  stop <repo...>               para só esse servidor (alias: kill)",
-  "  start <repo...>              sobe de novo um servidor parado (alias: up)",
-  "  ls                           status de cada servidor (alias: status, ps)",
-  "  add <repo...>                sobe um repo que não estava na seleção",
-  "  q                            para todos (igual ao Ctrl+C)",
-  "Repos:",
-  "  install <repo...>            para, roda yarn e sobe de novo (alias: i)",
-  "  pull [repo...]               git pull --ff-only (sem repo = todos)",
-  "  checkout <branch> <repo...>  troca de branch (alias: co, switch)",
-  "  sync <branch> <repo...>      fetch + troca de branch + pull",
-  "  branches [repo...]           branch atual de cada repo (alias: br)",
-  "  help                         mostra esta ajuda",
-  "<repo> aceita nome, prefixo único, número do `ls` ou `all`.",
-  "Pull/checkout não reiniciam o servidor: o watch do próprio repo recarrega.",
-].join("\n");
+/**
+ * Linhas da ajuda: [comando, alias, parâmetros, descrição]. String solta é
+ * título de seção.
+ * @type {Array<string | [string, string, string, string]>}
+ */
+const HELP_ROWS = [
+  "Servidores",
+  ["rs", "restart, r", "<repo...>", "reinicia o servidor"],
+  ["stop", "kill", "<repo...>", "para só esse servidor"],
+  ["start", "up", "<repo...>", "sobe de novo um servidor parado"],
+  ["ls", "status, ps", "", "status de cada servidor"],
+  ["add", "", "<repo...>", "sobe um repo que não estava na seleção"],
+  ["q", "quit, exit", "", "para todos (igual ao Ctrl+C)"],
+  "Repos",
+  ["install", "i", "<repo...>", "para, roda yarn e sobe de novo"],
+  ["pull", "", "[repo...]", "git pull --ff-only (sem repo = todos)"],
+  ["checkout", "co, switch", "<branch> <repo...>", "troca de branch"],
+  ["sync", "", "<branch> <repo...>", "fetch + troca de branch + pull"],
+  ["branches", "br, branch", "[repo...]", "branch atual de cada repo (sem repo = todos)"],
+  ["help", "h, ?", "", "mostra esta ajuda"],
+];
+
+/**
+ * Ajuda em colunas alinhadas: Comando, Alias, Parâmetros, Descrição.
+ * @returns {string}
+ */
+export function formatHelp() {
+  const header = ["Comando", "Alias", "Parâmetros", "Descrição"];
+  const rows = HELP_ROWS.filter((r) => Array.isArray(r));
+  const widths = [0, 1, 2].map((i) =>
+    Math.max(header[i].length, ...rows.map((r) => r[i].length)),
+  );
+  const line = (cols) =>
+    `  ${cols
+      .map((c, i) => (i < 3 ? (c || "—").padEnd(widths[i]) : c))
+      .join("   ")}`.trimEnd();
+
+  const out = [line(header)];
+  for (const row of HELP_ROWS) {
+    if (typeof row === "string") out.push("", `${row}:`);
+    else out.push(line(row));
+  }
+  out.push("", "<repo> aceita nome, prefixo único, número do `ls` ou `all`.");
+  return out.join("\n");
+}
+
+export const HELP_TEXT = formatHelp();
 
 /**
  * @param {string} line
@@ -149,6 +178,69 @@ export function resolveTargets(targets, names) {
   }
 
   return { matched, errors };
+}
+
+/**
+ * Estilo de cada tipo de aviso do supervisor: ícone + cor ANSI do texto.
+ * `crash` pinta a linha inteira de vermelho.
+ */
+export const NOTICE_STYLES = {
+  info: { icon: "•", color: "36" },
+  action: { icon: "▶", color: "36" },
+  ok: { icon: "✔", color: "32" },
+  warn: { icon: "⚠", color: "33" },
+  error: { icon: "✖", color: "31" },
+  stopped: { icon: "■", color: "90" },
+  crash: { icon: "✖", color: "1;97;41" },
+};
+
+/** Selo dos avisos: preto sobre ciano, para não confundir com `[repo]`. */
+const BADGE_STYLE = "1;30;46";
+
+/**
+ * @param {Date} date
+ * @returns {string} HH:MM:SS
+ */
+export function formatClock(date) {
+  return date.toTimeString().slice(0, 8);
+}
+
+/**
+ * Linha de aviso do supervisor: selo `DEV`, horário, ícone e texto.
+ * Sem cor vira `[DEV] 10:11:09 ▶ texto`.
+ *
+ * @param {keyof typeof NOTICE_STYLES} kind
+ * @param {string} text
+ * @param {{ color?: boolean, now?: Date }} [opts]
+ * @returns {string}
+ */
+export function formatNotice(kind, text, { color = true, now = new Date() } = {}) {
+  const style = NOTICE_STYLES[kind] ?? NOTICE_STYLES.info;
+  const time = formatClock(now);
+  if (!color) return `[DEV] ${time} ${style.icon} ${text}`;
+  if (kind === "crash") {
+    // Fundo na linha toda: sem resets no meio, senão o fundo some.
+    return `\x1b[${style.color}m DEV  ${time} ${style.icon} ${text} \x1b[0m`;
+  }
+  return (
+    `\x1b[${BADGE_STYLE}m DEV \x1b[0m ` +
+    `\x1b[90m${time}\x1b[0m ` +
+    `\x1b[${style.color}m${style.icon} ${text}\x1b[0m`
+  );
+}
+
+/**
+ * Régua que abre (com título) ou fecha (sem título) um bloco de resposta.
+ *
+ * @param {string} title
+ * @param {number} width
+ * @param {boolean} [color]
+ * @returns {string}
+ */
+export function formatRuler(title, width, color = true) {
+  const head = title ? `── ${title} ` : "";
+  const line = head + "─".repeat(Math.max(3, width - head.length));
+  return color ? `\x1b[90m${line}\x1b[0m` : line;
 }
 
 /** CSI que mexe em cursor/tela (tudo menos SGR `m`, que é cor). */
@@ -231,6 +323,7 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   color?: boolean,
  *   handleProcessSignals?: boolean,
  *   killTimeoutMs?: number,
+ *   now?: () => Date,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
  * }} [opts]
@@ -247,6 +340,7 @@ export function superviseCommands(descriptors, opts = {}) {
   const killTimeoutMs = opts.killTimeoutMs ?? 5000;
   const ops = opts.ops ?? null;
   const catalog = opts.catalog ?? null;
+  const now = opts.now ?? (() => new Date());
 
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
 
@@ -307,11 +401,29 @@ export function superviseCommands(descriptors, opts = {}) {
         output.write(`${text}\n`);
       }
     };
-    const info = (text) => print(paint(90, `[repos] ${text}`));
+    /** @param {keyof typeof NOTICE_STYLES} kind @param {string} text */
+    const notice = (kind, text) => print(formatNotice(kind, text, { color, now: now() }));
+    const info = (text) => notice("info", text);
+    const act = (text) => notice("action", text);
+    const ok = (text) => notice("ok", text);
+    const warn = (text) => notice("warn", text);
+    const fail = (text) => notice("error", text);
+
+    const rulerWidth = () =>
+      Math.min(Math.max((/** @type {any} */ (output).columns ?? 60) - 1, 20), 72);
+    /** Resposta de comando emoldurada entre réguas. @param {string} title @param {() => void} body */
+    const block = (title, body) => {
+      print(formatRuler(title, rulerWidth(), color));
+      try {
+        body();
+      } finally {
+        print(formatRuler("", rulerWidth(), color));
+      }
+    };
 
     const start = (proc) => {
       if (proc.child) {
-        info(`${proc.name} já está rodando (pid ${proc.child.pid}).`);
+        warn(`${proc.name} já está rodando (pid ${proc.child.pid}).`);
         return;
       }
       proc.stopRequested = false;
@@ -333,7 +445,7 @@ export function superviseCommands(descriptors, opts = {}) {
       child.stdout?.on("data", (c) => out.push(c));
       child.stderr?.on("data", (c) => err.push(c));
       child.on("error", (e) => {
-        emit(`falha ao iniciar: ${e.message}`);
+        fail(`${proc.name}: falha ao iniciar (${e.message}).`);
       });
       child.on("close", (code, signal) => {
         out.flush();
@@ -343,13 +455,11 @@ export function superviseCommands(descriptors, opts = {}) {
         proc.lastExit = signal ? `sinal ${signal}` : `código ${code ?? "?"}`;
 
         if (proc.stopRequested) {
-          emit(paint(90, "parado."));
+          notice("stopped", `${proc.name} parado.`);
         } else if (!shuttingDown) {
-          emit(
-            paint(
-              31,
-              `saiu (${proc.lastExit}). Digite "rs ${proc.name}" para reiniciar.`,
-            ),
+          notice(
+            "crash",
+            `${proc.name} saiu (${proc.lastExit}). Digite "rs ${proc.name}" para reiniciar.`,
           );
         }
 
@@ -420,7 +530,9 @@ export function superviseCommands(descriptors, opts = {}) {
         const err = createLineSplitter(emit);
         child.stdout?.on("data", (c) => out.push(c));
         child.stderr?.on("data", (c) => err.push(c));
-        child.on("error", (e) => emit(`falha ao iniciar ${command}: ${e.message}`));
+        child.on("error", (e) =>
+          fail(`${proc.name}: falha ao iniciar ${command} (${e.message}).`),
+        );
         child.on("close", (code) => {
           out.flush();
           err.flush();
@@ -432,27 +544,27 @@ export function superviseCommands(descriptors, opts = {}) {
     const install = async (proc) => {
       const command = ops?.installCommand(proc.name) ?? null;
       if (!command) {
-        info(`${proc.name}: sem package.json (Deno?), pulando install.`);
+        warn(`${proc.name}: sem package.json (Deno?), pulando install.`);
         return;
       }
       proc.busy = true;
       try {
         const wasRunning = Boolean(proc.child);
         if (wasRunning) {
-          info(`parando ${proc.name} para instalar…`);
+          act(`parando ${proc.name} para instalar…`);
           await stop(proc);
         }
         if (shuttingDown) return;
-        info(`${proc.name}: ${command}`);
+        act(`${proc.name}: ${command}`);
         const code = await runTask(proc, command);
         if (shuttingDown) return;
         if (code !== 0) {
-          info(
+          fail(
             `${proc.name}: ${command} falhou (código ${code}). Servidor ficou parado; "start ${proc.name}" sobe mesmo assim.`,
           );
           return;
         }
-        info(`${proc.name}: dependências instaladas.`);
+        ok(`${proc.name}: dependências instaladas.`);
         if (wasRunning) start(proc);
       } finally {
         proc.busy = false;
@@ -464,7 +576,7 @@ export function superviseCommands(descriptors, opts = {}) {
 
     const hintDependencyChanges = (changed) => {
       if (!changed?.length) return;
-      info(
+      warn(
         `dependências mudaram em ${changed.join(", ")}: rode "install ${changed.join(" ")}" (para, instala e sobe de novo).`,
       );
     };
@@ -475,11 +587,11 @@ export function superviseCommands(descriptors, opts = {}) {
      */
     const runRepoOp = async (action, args) => {
       if (!ops) {
-        info(`"${action}" não está disponível aqui.`);
+        warn(`"${action}" não está disponível aqui.`);
         return;
       }
       if (opRunning) {
-        info(`Aguarde: ${opRunning} em andamento.`);
+        warn(`Aguarde: ${opRunning} em andamento.`);
         return;
       }
 
@@ -488,24 +600,24 @@ export function superviseCommands(descriptors, opts = {}) {
       if (ACTIONS_WITH_BRANCH.has(action)) {
         [branch, ...targets] = args;
         if (!branch || targets.length === 0) {
-          info(`Uso: ${action} <branch> <repo...> (ou "all").`);
+          warn(`Uso: ${action} <branch> <repo...> (ou "all").`);
           return;
         }
       } else if (targets.length === 0) {
         if (action === "install") {
-          info('Uso: install <repo...> (ou "all").');
+          warn('Uso: install <repo...> (ou "all").');
           return;
         }
         targets = ["all"];
       }
 
       const { matched, errors } = resolveTargets(targets, names);
-      errors.forEach((e) => info(e));
+      errors.forEach((e) => warn(e));
       if (matched.length === 0) return;
 
       const busy = matched.filter((n) => byName.get(n)?.busy);
       if (busy.length) {
-        info(`Ocupado: ${busy.join(", ")}.`);
+        warn(`Ocupado: ${busy.join(", ")}.`);
         return;
       }
 
@@ -520,16 +632,21 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         }
 
-        info(`${opRunning}…`);
+        act(`${opRunning}…`);
         await yieldToOutput();
-        const log = (line) => print(line === "" ? "" : `  ${line}`);
+        // O resumo do git abre com linha vazia; dentro da régua ela só sobra.
+        const log = (line) => {
+          if (line !== "") print(`  ${line}`);
+        };
         let result;
-        if (action === "pull") result = ops.pull(matched, log);
-        else if (action === "checkout") result = ops.checkout(branch, matched, log);
-        else if (action === "sync") result = ops.sync(branch, matched, log);
+        block(opRunning, () => {
+          if (action === "pull") result = ops.pull(matched, log);
+          else if (action === "checkout") result = ops.checkout(branch, matched, log);
+          else if (action === "sync") result = ops.sync(branch, matched, log);
+        });
         hintDependencyChanges(result?.depsChanged);
       } catch (e) {
-        info(`${action} falhou: ${e instanceof Error ? e.message : String(e)}`);
+        fail(`${action} falhou: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
         opRunning = null;
       }
@@ -538,12 +655,12 @@ export function superviseCommands(descriptors, opts = {}) {
     const addRepos = (targets) => {
       if (shuttingDown) return;
       if (!catalog) {
-        info('"add" não está disponível aqui.');
+        warn('"add" não está disponível aqui.');
         return;
       }
       const candidates = addable();
       if (targets.length === 0) {
-        info(
+        warn(
           candidates.length
             ? `Uso: add <repo...>. Fora do dev: ${candidates.join(", ")}`
             : "Todos os repos com dev já estão rodando.",
@@ -551,19 +668,21 @@ export function superviseCommands(descriptors, opts = {}) {
         return;
       }
       const already = targets.filter((t) => byName.has(t));
-      already.forEach((n) => info(`${n} já está no dev (use "start ${n}" se estiver parado).`));
+      already.forEach((n) =>
+        warn(`${n} já está no dev (use "start ${n}" se estiver parado).`),
+      );
       const { matched, errors } = resolveTargets(
         targets.filter((t) => !byName.has(t)),
         candidates,
       );
-      errors.forEach((e) => info(e));
+      errors.forEach((e) => warn(e));
       for (const name of matched) {
         const d = catalog.describe(name);
         if ("error" in d) {
-          info(`${name}: ${d.error}`);
+          fail(`${name}: ${d.error}`);
           continue;
         }
-        info(`adicionando ${name}…`);
+        act(`adicionando ${name}…`);
         start(addProc(d));
       }
     };
@@ -585,12 +704,12 @@ export function superviseCommands(descriptors, opts = {}) {
 
     const shutdown = async () => {
       if (shuttingDown) {
-        info("forçando encerramento…");
+        warn("forçando encerramento…");
         procs.forEach((p) => p.child && killProcessTree(p.child.pid, { force: true }));
         return;
       }
       shuttingDown = true;
-      info("parando todos os servidores…");
+      act("parando todos os servidores…");
       tasks.forEach((t) => killProcessTree(t.pid));
       await Promise.all(procs.map((p) => stop(p)));
       finish(true);
@@ -602,15 +721,21 @@ export function superviseCommands(descriptors, opts = {}) {
         case "empty":
           return;
         case "unknown":
-          info(`Comando desconhecido: ${raw}. Digite "help".`);
+          warn(`Comando desconhecido: ${raw}. Digite "help".`);
           return;
         case "help":
-          HELP_TEXT.split("\n").forEach((l) => print(l));
+          block("help", () =>
+            HELP_TEXT.split("\n").forEach((l, i) => print(i === 0 ? paint(1, l) : l)),
+          );
           return;
         case "status": {
-          printStatus();
-          const rest = addable();
-          if (rest.length) print(paint(90, `  fora do dev (use "add"): ${rest.join(", ")}`));
+          block("ls", () => {
+            printStatus();
+            const rest = addable();
+            if (rest.length) {
+              print(paint(90, "  Adicione novos repositórios com add <repo>"));
+            }
+          });
           return;
         }
         case "add":
@@ -620,15 +745,15 @@ export function superviseCommands(descriptors, opts = {}) {
           shutdown();
           return;
         case "branches":
-          if (!ops) info('"branches" não está disponível aqui.');
+          if (!ops) warn('"branches" não está disponível aqui.');
           else {
             const { matched, errors } = resolveTargets(
               targets.length ? targets : ["all"],
               names,
             );
-            errors.forEach((e) => info(e));
+            errors.forEach((e) => warn(e));
             if (matched.length) {
-              ops.branches(matched, (l) => print(`  ${l}`));
+              block("branches", () => ops.branches(matched, (l) => print(`  ${l}`)));
             }
           }
           return;
@@ -642,26 +767,28 @@ export function superviseCommands(descriptors, opts = {}) {
       if (!ACTIONS_WITH_TARGETS.has(action)) return;
       if (shuttingDown) return;
       if (targets.length === 0) {
-        info(`Informe o repo: ${line.trim()} <repo> (ou "all").`);
+        warn(`Informe o repo: ${line.trim()} <repo> (ou "all").`);
         return;
       }
       const { matched, errors } = resolveTargets(targets, names);
-      errors.forEach((e) => info(e));
+      errors.forEach((e) => warn(e));
       for (const name of matched) {
         const proc = byName.get(name);
         if (!proc) continue;
         if (proc.busy) {
-          info(`${name}: install em andamento, aguarde.`);
+          warn(`${name}: install em andamento, aguarde.`);
           continue;
         }
-        if (action === "start") start(proc);
-        else if (action === "restart") {
-          info(`reiniciando ${name}…`);
+        if (action === "start") {
+          if (!proc.child) act(`subindo ${name}…`);
+          start(proc);
+        } else if (action === "restart") {
+          act(`reiniciando ${name}…`);
           restart(proc);
         } else if (action === "stop") {
-          if (!proc.child) info(`${name} já está parado.`);
+          if (!proc.child) warn(`${name} já está parado.`);
           else {
-            info(`parando ${name}…`);
+            act(`parando ${name}…`);
             stop(proc);
           }
         }
@@ -733,9 +860,7 @@ export function superviseCommands(descriptors, opts = {}) {
 
     procs.forEach((p) => start(p));
     if (terminal) {
-      info(
-        'Servidores subindo. "rs <repo>" reinicia um, "stop <repo>" para um, "ls" mostra status, "add <repo>" sobe outro; também dá para "install", "pull" e "checkout". "help" lista tudo. Ctrl+C para todos.',
-      );
+      info("Iniciando servidores selecionados");
     }
   });
 }

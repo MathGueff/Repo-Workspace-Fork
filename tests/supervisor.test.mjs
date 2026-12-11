@@ -10,6 +10,9 @@ import {
   createLineSplitter,
   parseControlCommand,
   reposWithDependencyChanges,
+  HELP_TEXT,
+  formatNotice,
+  formatRuler,
   resolveTargets,
   sanitizeLine,
   superviseCommands,
@@ -68,6 +71,52 @@ describe("resolveTargets", () => {
 
   it("não duplica alvos repetidos", () => {
     assert.deepEqual(resolveTargets(["core", "1"], names).matched, ["core"]);
+  });
+});
+
+describe("formatNotice / formatRuler", () => {
+  const at = new Date(2026, 11, 11, 10, 11, 9);
+
+  it("sem cor: selo [DEV], horário e ícone do tipo", () => {
+    assert.equal(
+      formatNotice("action", "reiniciando core…", { color: false, now: at }),
+      "[DEV] 10:11:09 ▶ reiniciando core…",
+    );
+    assert.equal(formatNotice("ok", "x", { color: false, now: at }), "[DEV] 10:11:09 ✔ x");
+    assert.equal(formatNotice("error", "x", { color: false, now: at }), "[DEV] 10:11:09 ✖ x");
+    assert.equal(formatNotice("warn", "x", { color: false, now: at }), "[DEV] 10:11:09 ⚠ x");
+  });
+
+  it("com cor: selo com fundo; crash pinta a linha toda sem reset no meio", () => {
+    const normal = formatNotice("ok", "instalado", { now: at });
+    assert.match(normal, /^\x1b\[1;30;46m DEV \x1b\[0m/);
+    const crash = formatNotice("crash", "core saiu (código 1)", { now: at });
+    assert.match(crash, /^\x1b\[1;97;41m DEV {2}10:11:09 ✖ core saiu \(código 1\) \x1b\[0m$/);
+    assert.equal(crash.match(/\x1b\[0m/g).length, 1);
+  });
+
+  it("régua com título preenche a largura; sem título só fecha", () => {
+    assert.equal(formatRuler("ls", 12, false), "── ls ──────");
+    assert.equal(formatRuler("", 5, false), "─────");
+  });
+});
+
+describe("HELP_TEXT", () => {
+  it("tem colunas Comando, Alias, Parâmetros e Descrição alinhadas", () => {
+    const lines = HELP_TEXT.split("\n");
+    assert.match(lines[0], /^ {2}Comando +Alias +Parâmetros +Descrição$/);
+    const col = (label) => lines[0].indexOf(label);
+    const co = lines.find((l) => l.trimStart().startsWith("checkout"));
+    assert.equal(co.indexOf("co, switch"), col("Alias"));
+    assert.equal(co.indexOf("<branch> <repo...>"), col("Parâmetros"));
+    assert.equal(co.indexOf("troca de branch"), col("Descrição"));
+    assert.doesNotMatch(HELP_TEXT, /Pull\/checkout não reiniciam/);
+  });
+
+  it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
+    for (const alias of ["restart", "r", "kill", "up", "ps", "i", "co", "switch", "br", "quit"]) {
+      assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
+    }
   });
 });
 
@@ -169,7 +218,7 @@ describe("superviseCommands", () => {
     const [beta] = pidsOf(out.read(), "beta");
 
     input.write("stop alpha\n");
-    await waitFor(() => /\[alpha\] parado\./.test(out.read()));
+    await waitFor(() => /alpha parado\./.test(out.read()));
     await waitFor(() => !isAlive(alpha1));
     assert.equal(isAlive(beta), true, "beta deveria seguir rodando");
 
@@ -373,7 +422,7 @@ describe("superviseCommands: add", () => {
     const [alpha] = pidsOf(out.read(), "alpha");
 
     input.write("ls\n");
-    await waitFor(() => /fora do dev \(use "add"\): gamma, nodev/.test(out.read()));
+    await waitFor(() => /Adicione novos repositórios com add <repo>/.test(out.read()));
 
     input.write("add alpha\n");
     await waitFor(() => /alpha já está no dev/.test(out.read()));
