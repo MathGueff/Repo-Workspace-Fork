@@ -489,7 +489,7 @@ export function superviseCommands(descriptors, opts = {}) {
       refreshPrompt();
       if (focused === null) act("mostrando todos os servidores.");
       else {
-        act(`mostrando só ${[...focused].join(", ")} ("focus all" volta). Avisos DEV seguem aparecendo.`);
+        act(`mostrando só ${[...focused].join(", ")} ("focus all" volta para visualização global).`);
       }
       wasHidden.filter((p) => isVisible(p)).forEach(replayHidden);
     };
