@@ -40,6 +40,8 @@ const MTIME_SLACK_MS = 2000;
  *   branchAtStart: string | null,
  *   activity: string | null,
  *   hidden: boolean,
+ *   urls?: string[],
+ *   ready?: boolean,
  * }} RepoSnapshot
  * @typedef {{ repos: RepoSnapshot[], addable: string[] }} StatusSnapshot
  * @typedef {"ok" | "stale" | "missing" | "unknown" | "n/a"} DepsState
@@ -199,11 +201,47 @@ export function formatDuration(ms) {
   return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
 }
 
-/** @param {number} ms */
-const clock = (ms) => new Date(ms).toTimeString().slice(0, 5);
+/**
+ * Quanto tempo um servidor que ainda não anunciou host aparece como "subindo".
+ * Depois disso vira "rodando · host não detectado": há servidores que nunca
+ * imprimem a URL.
+ */
+export const STARTUP_GRACE_MS = 3 * 60_000;
+
+/** Cores SGR, para ler a URL sem os códigos no meio. */
+const SGR = /\x1b\[[0-9;]*m/g;
+/** URL de host local; `0.0.0.0`/`[::]` viram `localhost`. */
+const LOCAL_URL =
+  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d{2,5})?(?:\/[^\s"'`<>)\]]*)?/gi;
+/** Servidor que avisa só a porta, ex.: "Server listening on port 3000". */
+const PORT_ONLY =
+  /\b(?:listening|running|started|server|rodando|ouvindo|escutando)\b.*?\b(?:port|porta)\b[\s:=]*(\d{2,5})\b/i;
 
 /**
- * Linhas do status: por repo, uma linha de processo e outra de git/deps.
+ * URLs locais que uma linha de log do servidor anuncia.
+ *
+ * @param {string} line
+ * @returns {string[]}
+ */
+export function extractLocalUrls(line) {
+  const text = line.replace(SGR, "");
+  const urls = [...text.matchAll(LOCAL_URL)].map((m) =>
+    m[0]
+      .replace(/\/\/(?:0\.0\.0\.0|\[::\])/, "//localhost")
+      .replace(/[.,;:!?]+$/, "")
+      .replace(/\/$/, ""),
+  );
+  if (urls.length) return [...new Set(urls)];
+  const port = PORT_ONLY.exec(text);
+  return port ? [`http://localhost:${port[1]}`] : [];
+}
+
+/** @param {number} ms */
+const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
+
+/**
+ * Linhas do status: por repo, uma linha de processo, outra de git/deps e,
+ * se o servidor já anunciou, uma com os hosts locais.
  *
  * @param {StatusSnapshot} snapshot
  * @param {Map<string, RepoInfo | null>} infos
@@ -222,10 +260,13 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
     /** @type {string[]} */
     const parts = [];
     if (r.status === "running") {
+      const waiting = r.ready === false;
+      const booting = waiting && r.startedAt !== null && now - r.startedAt < STARTUP_GRACE_MS;
       parts.push(
-        paint(32, "rodando") +
+        (booting ? paint(33, "subindo…") : paint(32, "rodando")) +
           gray(` pid ${r.pid}${r.startedAt ? ` há ${formatDuration(now - r.startedAt)}` : ""}`),
       );
+      if (waiting && !booting) parts.push(gray("host não detectado"));
     } else if (r.status === "stopping") {
       parts.push(paint(33, "parando…"));
     } else if (r.lastExit?.crashed) {
@@ -274,6 +315,9 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
       detail.push(paint(33, `⚠ subiu em ${r.branchAtStart}: rs ${r.name}`));
     }
     lines.push(`${indent}${detail.join(sep)}`);
+    if (r.status === "running" && r.urls?.length) {
+      lines.push(`${indent}${gray("host")} ${r.urls.map((u) => paint(4, u)).join(sep)}`);
+    }
   });
 
   if (snapshot.addable.length) {

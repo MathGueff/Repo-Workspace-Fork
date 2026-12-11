@@ -9,6 +9,8 @@ if (mode === "crash") {
 }
 
 console.log(`up ${name} pid=${process.pid}`);
+// Anuncia o host como um dev server real, para o supervisor marcar "rodando".
+console.log(`${name} ready on http://localhost:${process.env.FAKE_PORT ?? 5000}`);
 
 if (mode === "tick") {
   let i = 0;

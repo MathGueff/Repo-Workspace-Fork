@@ -660,7 +660,9 @@ describe("superviseCommands: ls", () => {
     input.write("q\n");
     await done;
     const text = out.read();
+    assert.match(text, /alpha no ar em http:\/\/localhost:5000\./);
     assert.match(text, /alpha\s+rodando pid \d+ há \d+ s/);
+    assert.match(text, /\n\s+host http:\/\/localhost:5000\n/);
     assert.match(
       text,
       /feat\/x ↓3 ↑1 · ● 2 alterados · ⚠ deps mudaram: rode install alpha · ⚠ subiu em main: rs alpha/,

@@ -6,6 +6,7 @@ import path from "node:path";
 import {
   DEPS_MARKER,
   dependencyState,
+  extractLocalUrls,
   formatDuration,
   formatStatusLines,
   markDependenciesInstalled,
@@ -77,6 +78,27 @@ describe("formatDuration", () => {
   });
 });
 
+describe("extractLocalUrls", () => {
+  it("lê URLs locais com cor no meio e normaliza 0.0.0.0", () => {
+    assert.deepEqual(
+      extractLocalUrls("  ➜  Local:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m"),
+      ["http://localhost:5173"],
+    );
+    assert.deepEqual(extractLocalUrls("Listening on http://0.0.0.0:8000/"), [
+      "http://localhost:8000",
+    ]);
+    assert.deepEqual(extractLocalUrls("Network: http://192.168.0.10:5173/"), []);
+    assert.deepEqual(extractLocalUrls("GET https://api.example.com/x 200"), []);
+  });
+
+  it("cai para a porta quando o servidor não imprime URL", () => {
+    assert.deepEqual(extractLocalUrls("Server listening on port 3000"), [
+      "http://localhost:3000",
+    ]);
+    assert.deepEqual(extractLocalUrls("connected to mongo, pool size 10"), []);
+  });
+});
+
 describe("formatStatusLines", () => {
   const now = new Date(2026, 11, 11, 10, 50).getTime();
   const base = {
@@ -131,6 +153,59 @@ describe("formatStatusLines", () => {
       "   2. server  caiu (código 1) às 10:42",
       "      main sem upstream",
       "  Adicione novos repositórios com add <repo>",
+    ]);
+  });
+
+  it("subindo até anunciar o host; host só com o servidor rodando", () => {
+    const snapshot = {
+      addable: [],
+      repos: [
+        {
+          ...base,
+          name: "web",
+          status: "running",
+          pid: 1,
+          urls: ["http://localhost:5173"],
+          ready: true,
+        },
+        { ...base, name: "api", status: "stopped", urls: ["http://localhost:3000"] },
+        {
+          ...base,
+          name: "srv",
+          status: "running",
+          pid: 2,
+          startedAt: now - 30_000,
+          urls: [],
+          ready: false,
+        },
+        {
+          ...base,
+          name: "old",
+          status: "running",
+          pid: 3,
+          startedAt: now - 10 * 60_000,
+          urls: [],
+          ready: false,
+        },
+      ],
+    };
+    const infos = new Map([
+      ["web", info()],
+      ["api", info()],
+      ["srv", info()],
+      ["old", info()],
+    ]);
+    const lines = formatStatusLines(snapshot, infos, { color: false, now });
+    assert.deepEqual(lines, [
+      "   1. web  rodando pid 1",
+      "      main",
+      "      host http://localhost:5173",
+      "   2. api  parado",
+      "      main",
+      "   3. srv  subindo… pid 2 há 30 s",
+      "      main",
+      "   4. old  rodando pid 3 há 10 min · host não detectado",
+      "      main",
     ]);
   });
 

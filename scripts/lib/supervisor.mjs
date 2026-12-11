@@ -18,6 +18,7 @@ import {
   collectRepoInfo,
   currentBranch,
   dependencyState,
+  extractLocalUrls,
   formatStatusLines,
   markDependenciesInstalled,
 } from "./dev-status.mjs";
@@ -42,6 +43,8 @@ import {
  */
 
 const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
+/** Quantos hosts guardar por repo para o `ls`. */
+const MAX_URLS = 3;
 
 const COMMAND_ALIASES = {
   start: "start",
@@ -366,6 +369,10 @@ export function superviseCommands(descriptors, opts = {}) {
       branchAtStart: /** @type {string | null} */ (null),
       /** O que roda no repo agora (ex.: "instalando", "pull"). */
       activity: /** @type {string | null} */ (null),
+      /** Hosts locais que o servidor anunciou no log desde o último start. */
+      urls: /** @type {string[]} */ ([]),
+      /** O servidor já anunciou um host (terminou de subir). */
+      ready: false,
       restartAfterStop: false,
       stopRequested: false,
       busy: false,
@@ -446,6 +453,8 @@ export function superviseCommands(descriptors, opts = {}) {
         branchAtStart: p.branchAtStart,
         activity: p.activity,
         hidden: !isVisible(p),
+        urls: [...p.urls],
+        ready: p.ready,
       })),
       addable: addable(),
     });
@@ -522,6 +531,8 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.crashed = false;
       proc.starts += 1;
       proc.startedAt = Date.now();
+      proc.urls = [];
+      proc.ready = false;
       try {
         proc.branchAtStart = branchOf(proc.cwd);
       } catch {
@@ -538,7 +549,17 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.child = child;
       proc.status = "running";
 
-      const emit = (line) => printServer(proc, `${proc.prefix} ${line}`);
+      const emit = (line) => {
+        const found = proc.urls.length < MAX_URLS || !proc.ready ? extractLocalUrls(line) : [];
+        for (const url of found) {
+          if (!proc.urls.includes(url) && proc.urls.length < MAX_URLS) proc.urls.push(url);
+        }
+        printServer(proc, `${proc.prefix} ${line}`);
+        if (found.length && !proc.ready) {
+          proc.ready = true;
+          ok(`${proc.name} no ar em ${proc.urls.join(", ")}.`);
+        }
+      };
       const out = createLineSplitter(emit);
       const err = createLineSplitter(emit);
       child.stdout?.on("data", (c) => out.push(c));
