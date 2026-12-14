@@ -294,7 +294,7 @@ export function printHelp() {
   yarn pull -- core nexus
 
 Flags comuns: --all, nomes após --, REPOS_SKIP_PROMPT=1
-  --reset                   → (open) zera a lista e remove os markers
+  --reset                   → (open) zera a seleção (mantém a raiz) e remove os markers
   --root <path>             → raiz dos clones (default: pasta deste hub)
   --config <file>           → repos.config.json já resolvido
   REPOS_ROOT=<path>         → alternativa a --root

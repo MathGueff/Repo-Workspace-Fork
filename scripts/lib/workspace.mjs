@@ -6,6 +6,13 @@ import { isGitRepo } from "./git.mjs";
 export const MARKER_NAME = ".repo-workspace-activate";
 
 /**
+ * Entrada que representa o repositório raiz do workspace em
+ * git.scanRepositories. Com repositoryScanMaxDepth 0 só o que está na lista
+ * é registrado, então sem ela a raiz some do Source Control.
+ */
+export const ROOT_ENTRY = ".";
+
+/**
  * Normaliza uma lista de nomes de repositório: descarta o que não é string,
  * apara espaço e barra final, deduplica e ordena.
  *
@@ -54,7 +61,8 @@ export function readScanRepositories(root) {
   const list = parsed["git.scanRepositories"];
   if (!Array.isArray(list)) return [];
 
-  return list.filter((value) => typeof value === "string");
+  // A raiz é gerenciada por persistScanRepositories; não é uma seleção do usuário.
+  return list.filter((value) => typeof value === "string" && value !== ROOT_ENTRY);
 }
 
 /**
@@ -62,6 +70,8 @@ export function readScanRepositories(root) {
  *
  * A lista é substituída, não somada: o Source Control reflete exatamente a
  * última seleção. O merge acontece no JSON — chaves de terceiros sobrevivem.
+ * O repositório raiz (ROOT_ENTRY) é sempre mantido, inclusive com seleção
+ * vazia, para o próprio workspace nunca sumir do Source Control.
  *
  * As três chaves juntas fazem a extensão Git registrar exatamente os
  * repositórios da lista em toda abertura da janela: maxDepth 0 faz o
@@ -106,7 +116,10 @@ export function persistScanRepositories(root, repos) {
     settings = parsed;
   }
 
-  const list = normalizeRepoList(repos);
+  const list = [
+    ROOT_ENTRY,
+    ...normalizeRepoList(repos).filter((name) => name !== ROOT_ENTRY),
+  ];
 
   settings["git.autoRepositoryDetection"] = "subFolders";
   settings["git.repositoryScanMaxDepth"] = 0;

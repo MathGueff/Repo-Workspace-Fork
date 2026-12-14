@@ -7,7 +7,7 @@
  *   yarn test [-- api]
  *   yarn setup [-- api]     → yarn sequencial + yarn dev paralelo (mesma seleção)
  *   yarn open [-- api]      → ativa repos no Source Control (substitui a lista)
- *   yarn run open -- --reset          → zera a lista e remove os markers
+ *   yarn run open -- --reset          → zera a seleção (mantém a raiz) e remove os markers
  *   yarn switch [--all | repo1 repo2] <branch>
  *   yarn sync [--all | repo1 repo2] <branch>
  *   yarn pull [-- --all | -- repo1 repo2]

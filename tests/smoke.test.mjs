@@ -79,7 +79,7 @@ describe("ativação no Source Control", () => {
       const settings = JSON.parse(
         fs.readFileSync(path.join(tmp, ".vscode", "settings.json"), "utf8"),
       );
-      assert.deepEqual(settings["git.scanRepositories"], []);
+      assert.deepEqual(settings["git.scanRepositories"], ["."]);
     } finally {
       fs.rmSync(tmp, { recursive: true, force: true });
     }
