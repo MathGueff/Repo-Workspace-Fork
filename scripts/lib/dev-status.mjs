@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { runGit } from "./git.mjs";
+import { DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
 
 /**
  * Status do `ls` do supervisor do `yarn dev`: junta o retrato dos processos
@@ -40,7 +41,7 @@ const MTIME_SLACK_MS = 2000;
  *   branchAtStart: string | null,
  *   activity: string | null,
  *   hidden: boolean,
- *   urls?: string[],
+ *   hosts?: Array<{ url: string, label: string | null }>,
  *   ready?: boolean,
  * }} RepoSnapshot
  * @typedef {{ repos: RepoSnapshot[], addable: string[] }} StatusSnapshot
@@ -201,54 +202,26 @@ export function formatDuration(ms) {
   return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
 }
 
-/**
- * Quanto tempo um servidor que ainda não anunciou host aparece como "subindo".
- * Depois disso vira "rodando · host não detectado": há servidores que nunca
- * imprimem a URL.
- */
-export const STARTUP_GRACE_MS = 3 * 60_000;
-
-/** Cores SGR, para ler a URL sem os códigos no meio. */
-const SGR = /\x1b\[[0-9;]*m/g;
-/** URL de host local; `0.0.0.0`/`[::]` viram `localhost`. */
-const LOCAL_URL =
-  /\bhttps?:\/\/(?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1?\])(?::\d{2,5})?(?:\/[^\s"'`<>)\]]*)?/gi;
-/** Servidor que avisa só a porta, ex.: "Server listening on port 3000". */
-const PORT_ONLY =
-  /\b(?:listening|running|started|server|rodando|ouvindo|escutando)\b.*?\b(?:port|porta)\b[\s:=]*(\d{2,5})\b/i;
-
-/**
- * URLs locais que uma linha de log do servidor anuncia.
- *
- * @param {string} line
- * @returns {string[]}
- */
-export function extractLocalUrls(line) {
-  const text = line.replace(SGR, "");
-  const urls = [...text.matchAll(LOCAL_URL)].map((m) =>
-    m[0]
-      .replace(/\/\/(?:0\.0\.0\.0|\[::\])/, "//localhost")
-      .replace(/[.,;:!?]+$/, "")
-      .replace(/\/$/, ""),
-  );
-  if (urls.length) return [...new Set(urls)];
-  const port = PORT_ONLY.exec(text);
-  return port ? [`http://localhost:${port[1]}`] : [];
-}
-
 /** @param {number} ms */
 const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
 
 /**
  * Linhas do status: por repo, uma linha de processo, outra de git/deps e,
- * se o servidor já anunciou, uma com os hosts locais.
+ * se o servidor tem porta aberta, uma com os hosts locais.
+ *
+ * `bootWindowMs`: quanto tempo um servidor sem host aparece como "subindo";
+ * depois vira "rodando · host não detectado" (há servidores sem porta).
  *
  * @param {StatusSnapshot} snapshot
  * @param {Map<string, RepoInfo | null>} infos
- * @param {{ color?: boolean, now?: number }} [opts]
+ * @param {{ color?: boolean, now?: number, bootWindowMs?: number }} [opts]
  * @returns {string[]}
  */
-export function formatStatusLines(snapshot, infos, { color = true, now = Date.now() } = {}) {
+export function formatStatusLines(
+  snapshot,
+  infos,
+  { color = true, now = Date.now(), bootWindowMs = DEFAULT_HOST_DETECTION.bootWindowMs } = {},
+) {
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
   const gray = (t) => paint(90, t);
   const sep = gray(" · ");
@@ -263,12 +236,14 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
     const parts = [];
     if (r.status === "running") {
       const waiting = r.ready === false;
-      const booting = waiting && r.startedAt !== null && now - r.startedAt < STARTUP_GRACE_MS;
+      const booting = waiting && r.startedAt !== null && now - r.startedAt < bootWindowMs;
       parts.push(
         (booting ? paint(33, "subindo…") : paint(32, "rodando")) +
           gray(` pid ${r.pid}${r.startedAt ? ` há ${formatDuration(now - r.startedAt)}` : ""}`),
       );
       if (waiting && !booting) parts.push(gray("host não detectado"));
+      // Já teve porta e agora não tem: o app caiu, mas o processo (ex.: tsnd) segue vivo.
+      if (r.ready && r.hosts && r.hosts.length === 0) parts.push(paint(33, "host fechado"));
     } else if (r.status === "stopping") {
       parts.push(paint(33, "parando…"));
     } else if (r.lastExit?.crashed) {
@@ -317,8 +292,9 @@ export function formatStatusLines(snapshot, infos, { color = true, now = Date.no
       detail.push(paint(33, `⚠ subiu em ${r.branchAtStart}: rs ${r.name}`));
     }
     lines.push(`${indent}${detail.join(sep)}`);
-    if (r.status === "running" && r.urls?.length) {
-      lines.push(`${indent}${gray("host")} ${r.urls.map((u) => paint(4, u)).join(sep)}`);
+    if (r.status === "running" && r.hosts?.length) {
+      const hosts = r.hosts.map((h) => (h.label ? `${h.label} ` : "") + paint(4, h.url));
+      lines.push(`${indent}${gray("host")} ${hosts.join(sep)}`);
     }
   });
 

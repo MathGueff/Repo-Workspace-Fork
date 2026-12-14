@@ -20,6 +20,11 @@ import {
 } from "../scripts/lib/supervisor.mjs";
 
 const here = path.dirname(fileURLToPath(import.meta.url));
+// Sem consultar o SO de verdade: nenhum teste abre porta.
+const noPorts = async () => new Map();
+/** Consulta fake: toda raiz consultada responde essas portas. */
+const portsFor = (...ports) => async (pids) =>
+  new Map(pids.map((pid) => [pid, ports.map((port) => ({ host: "localhost", port }))]));
 const fixture = path.join(here, "fixtures", "fake-dev-server.mjs");
 
 describe("parseControlCommand", () => {
@@ -224,6 +229,7 @@ describe("superviseCommands", () => {
       exitWhenAllStopped: false,
       color: false,
       handleProcessSignals: false,
+      probeServers: portsFor(5000),
     });
 
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
@@ -236,8 +242,9 @@ describe("superviseCommands", () => {
     await waitFor(() => !isAlive(alpha1));
     assert.equal(isAlive(beta), true, "beta deveria seguir rodando");
 
+    await waitFor(() => /beta no ar/.test(out.read()));
     input.write("ls\n");
-    await waitFor(() => /alpha\s+parado/.test(out.read()));
+    await waitFor(() => /Status dos Servidores[\s\S]*alpha\s+parado/.test(out.read()));
     assert.match(out.read(), /beta\s+rodando/);
 
     input.write("start alpha\n");
@@ -267,6 +274,7 @@ describe("superviseCommands", () => {
         exitWhenAllStopped: false,
         color: false,
         handleProcessSignals: false,
+      probeServers: noPorts,
       },
     );
 
@@ -288,6 +296,7 @@ describe("superviseCommands", () => {
       exitWhenAllStopped: true,
       color: false,
       handleProcessSignals: false,
+      probeServers: noPorts,
     });
     assert.deepEqual(result, { interrupted: false, repos: ["boom"] });
   });
@@ -332,6 +341,7 @@ function startSupervisor(descriptors, ops, catalog) {
     exitWhenAllStopped: false,
     color: false,
     handleProcessSignals: false,
+      probeServers: noPorts,
     ops,
     catalog,
   });
@@ -482,6 +492,7 @@ describe("superviseCommands: menu de repos", () => {
       exitWhenAllStopped: false,
       color: false,
       handleProcessSignals: false,
+      probeServers: noPorts,
       catalog,
       pickRepos: (candidates, message) => {
         calls.push({ candidates, message });
@@ -542,6 +553,7 @@ describe("superviseCommands: menu nos comandos que exigem repo", () => {
       exitWhenAllStopped: false,
       color: false,
       handleProcessSignals: false,
+      probeServers: noPorts,
       ops,
       pickRepos: async (candidates, message, opts) => {
         calls.push({ candidates, message, opts });
@@ -653,6 +665,7 @@ describe("superviseCommands: help", () => {
       exitWhenAllStopped: false,
       color: false,
       handleProcessSignals: false,
+      probeServers: noPorts,
       openHelp,
     });
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
@@ -787,8 +800,10 @@ describe("superviseCommands: ls", () => {
         deps: "stale",
       }),
       branchOf: () => "main",
+      probeServers: portsFor(5000),
     });
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    await waitFor(() => /alpha no ar/.test(out.read()));
     input.write("ls\n");
     await waitFor(() => /⚠ subiu em main/.test(out.read()));
     input.write("q\n");
@@ -801,6 +816,77 @@ describe("superviseCommands: ls", () => {
       text,
       /feat\/x ↓3 ↑1 · ● 2 alterados · ⚠ deps mudaram: rode install alpha · ⚠ subiu em main: rs alpha/,
     );
+  });
+});
+
+describe("superviseCommands: detecção de host", () => {
+  const options = (input, out, extra) => ({
+    input,
+    output: out.stream,
+    terminal: false,
+    exitWhenAllStopped: false,
+    color: false,
+    handleProcessSignals: false,
+    hostTimings: { throttleMs: 10, idleMs: 20, bootWindowMs: 60_000 },
+    ...extra,
+  });
+
+  it("junta servidores numa consulta, aplica rótulo/ignore e para quando estabiliza", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const calls = [];
+    const probe = portsFor(3000, 3011, 4000);
+    const alpha = {
+      ...descriptor("alpha", "tick"),
+      hostConfig: { labels: { 3000: "app" }, ignore: [3011] },
+    };
+    const done = superviseCommands(
+      [alpha, descriptor("beta", "tick")],
+      options(input, out, {
+        probeServers: async (pids) => {
+          calls.push(pids.length);
+          return probe(pids);
+        },
+      }),
+    );
+    try {
+      await waitFor(() => /alpha no ar em app http:\/\/localhost:3000, http:\/\/localhost:4000\./.test(out.read()));
+      await waitFor(() =>
+        /beta no ar em http:\/\/localhost:3000, http:\/\/localhost:3011, http:\/\/localhost:4000\./.test(out.read()),
+      );
+      // Os dois seguem logando a cada 40 ms, mas as portas repetiram: sem consulta nova.
+      await new Promise((r) => setTimeout(r, 150));
+      const settled = calls.length;
+      await new Promise((r) => setTimeout(r, 250));
+      assert.equal(calls.length, settled, "não consulta mais depois de estabilizar");
+      input.write("ls\n");
+      await waitFor(() => /host app http:\/\/localhost:3000 · http:\/\/localhost:4000\n/.test(out.read()));
+      assert.equal(calls.length, settled + 1, "o ls consulta na hora");
+      assert.equal(calls.at(-1), 2, "uma consulta só para os dois servidores");
+    } finally {
+      input.write("q\n");
+      await done;
+    }
+  });
+
+  it("ls mostra host fechado quando a porta some com o processo vivo", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    let open = true;
+    const probe = portsFor(5000);
+    const done = superviseCommands(
+      [descriptor("alpha")],
+      options(input, out, { probeServers: async (pids) => (open ? probe(pids) : new Map()) }),
+    );
+    try {
+      await waitFor(() => /alpha no ar em http:\/\/localhost:5000\./.test(out.read()));
+      open = false;
+      input.write("ls\n");
+      await waitFor(() => /alpha\s+rodando pid \d+ há \d+ s · host fechado/.test(out.read()));
+    } finally {
+      input.write("q\n");
+      await done;
+    }
   });
 });
 

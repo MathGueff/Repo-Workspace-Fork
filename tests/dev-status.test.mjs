@@ -6,7 +6,6 @@ import path from "node:path";
 import {
   DEPS_MARKER,
   dependencyState,
-  extractLocalUrls,
   formatDuration,
   formatStatusLines,
   markDependenciesInstalled,
@@ -78,27 +77,6 @@ describe("formatDuration", () => {
   });
 });
 
-describe("extractLocalUrls", () => {
-  it("lê URLs locais com cor no meio e normaliza 0.0.0.0", () => {
-    assert.deepEqual(
-      extractLocalUrls("  ➜  Local:   \x1b[36mhttp://localhost:\x1b[1m5173\x1b[22m/\x1b[39m"),
-      ["http://localhost:5173"],
-    );
-    assert.deepEqual(extractLocalUrls("Listening on http://0.0.0.0:8000/"), [
-      "http://localhost:8000",
-    ]);
-    assert.deepEqual(extractLocalUrls("Network: http://192.168.0.10:5173/"), []);
-    assert.deepEqual(extractLocalUrls("GET https://api.example.com/x 200"), []);
-  });
-
-  it("cai para a porta quando o servidor não imprime URL", () => {
-    assert.deepEqual(extractLocalUrls("Server listening on port 3000"), [
-      "http://localhost:3000",
-    ]);
-    assert.deepEqual(extractLocalUrls("connected to mongo, pool size 10"), []);
-  });
-});
-
 describe("formatStatusLines", () => {
   const now = new Date(2026, 11, 11, 10, 50).getTime();
   const base = {
@@ -167,17 +145,20 @@ describe("formatStatusLines", () => {
           name: "web",
           status: "running",
           pid: 1,
-          urls: ["http://localhost:5173"],
+          hosts: [
+            { url: "http://localhost:3000", label: "app" },
+            { url: "http://localhost:3015", label: null },
+          ],
           ready: true,
         },
-        { ...base, name: "api", status: "stopped", urls: ["http://localhost:3000"] },
+        { ...base, name: "api", status: "stopped", hosts: [{ url: "http://localhost:3000", label: null }] },
         {
           ...base,
           name: "srv",
           status: "running",
           pid: 2,
           startedAt: now - 30_000,
-          urls: [],
+          hosts: [],
           ready: false,
         },
         {
@@ -186,8 +167,16 @@ describe("formatStatusLines", () => {
           status: "running",
           pid: 3,
           startedAt: now - 10 * 60_000,
-          urls: [],
+          hosts: [],
           ready: false,
+        },
+        {
+          ...base,
+          name: "tsnd",
+          status: "running",
+          pid: 4,
+          hosts: [],
+          ready: true,
         },
       ],
     };
@@ -196,22 +185,33 @@ describe("formatStatusLines", () => {
       ["api", info()],
       ["srv", info()],
       ["old", info()],
+      ["tsnd", info()],
     ]);
     const lines = formatStatusLines(snapshot, infos, { color: false, now });
     assert.deepEqual(lines, [
-      "   1. web  rodando pid 1",
+      "   1. web   rodando pid 1",
       "      main",
-      "      host http://localhost:5173",
+      "      host app http://localhost:3000 · http://localhost:3015",
       "",
-      "   2. api  parado",
-      "      main",
-      "",
-      "   3. srv  subindo… pid 2 há 30 s",
+      "   2. api   parado",
       "      main",
       "",
-      "   4. old  rodando pid 3 há 10 min · host não detectado",
+      "   3. srv   subindo… pid 2 há 30 s",
+      "      main",
+      "",
+      "   4. old   rodando pid 3 há 10 min · host não detectado",
+      "      main",
+      "",
+      "   5. tsnd  rodando pid 4 · host fechado",
       "      main",
     ]);
+    // A janela de boot vem da config.
+    const short = formatStatusLines(
+      { addable: [], repos: [snapshot.repos[2]] },
+      infos,
+      { color: false, now, bootWindowMs: 10_000 },
+    );
+    assert.equal(short[0], "   1. srv  rodando pid 2 há 30 s · host não detectado");
   });
 
   it("parada pedida, atividade e oculto pelo focus", () => {

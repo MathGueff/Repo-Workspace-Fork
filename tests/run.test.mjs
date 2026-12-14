@@ -38,6 +38,17 @@ describe("descritores de execução paralela", () => {
     assert.equal(commands[1].command, "yarn test --run");
     assert.equal(commands[1].env.CI, "1");
     assert.match(commands[1].env.PATH, /v22\.12\.0/);
+    assert.equal(commands[0].hostConfig, null);
+  });
+
+  it("leva a config de host do repo para o descritor", () => {
+    const [d] = buildParallelCommands(
+      [{ repo: "core", command: "yarn dev" }],
+      { nodeVersionByRepo: {}, hostsByRepo: { core: { labels: { 3000: "app" } } } },
+      "C:\\repos",
+      {},
+    );
+    assert.deepEqual(d.hostConfig, { labels: { 3000: "app" } });
   });
 });
 

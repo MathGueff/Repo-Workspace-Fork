@@ -228,6 +228,8 @@ Arquivo **opcional** na raiz do hub. Se estiver ausente ou inválido, entram val
 | `ignore` | Nomes de pastas na raiz do hub que **não** entram na lista. `node_modules`, `.git`, `scripts` e `tests` são sempre ignorados. |
 | `nodeVersionByRepo` | Objeto **nome da pasta** → **versão do Node**. Só altera o `PATH` quando `NVM_HOME` ou `NVM_SYMLINK` apontam para o NVM e a versão está instalada. |
 | `testCommandByRepo` | Objeto **nome da pasta** → **comando canônico de teste** para sobrescrever ou habilitar a detecção automática. |
+| `hostsByRepo` | Objeto **nome da pasta** → `{ "labels": { "<porta>": "<nome>" }, "ignore": [<porta>, …] }`. Dá nome às portas no `ls` do `yarn dev` e esconde as que não interessam. Sem entrada, o repo mostra toda porta em LISTEN. |
+| `hostDetection` | Tempos da detecção de host do `yarn dev`, em ms: `throttleMs` (intervalo mínimo entre consultas, padrão 1000), `idleMs` (consulta final depois do último log, padrão 2000) e `bootWindowMs` (janela de boot, padrão 180000). Valor ausente ou inválido usa o padrão. |
 
 Exemplo:
 
@@ -240,9 +242,25 @@ Exemplo:
   },
   "testCommandByRepo": {
     "legacy": "yarn test:ci"
-  }
+  },
+  "hostsByRepo": {
+    "core": {
+      "labels": { "3000": "app", "3015": "api", "3009": "job" },
+      "ignore": [3011]
+    }
+  },
+  "hostDetection": { "bootWindowMs": 300000 }
 }
 ```
+
+### Como o `yarn dev` acha o host
+
+O host vem das portas TCP em LISTEN da árvore de processos do servidor (o shell, o `yarn` e os `node` filhos), não do texto do log. No Windows a consulta usa `netstat -ano`. A tabela de processos, via PowerShell, só é lida quando aparece um processo novo escutando. No Linux e no macOS a consulta usa `lsof` + `ps`. Tudo vale para todos os servidores numa consulta só.
+
+- Durante o boot, cada linha de log dispara uma consulta (no máximo uma a cada `throttleMs`, mais uma final `idleMs` depois do último log). O servidor sai do boot quando as portas se repetem em duas consultas seguidas ou quando passa `bootWindowMs`.
+- O `ls` consulta na hora. Um servidor que já teve host e agora não tem porta aberta aparece como "host fechado" (ex.: o app caiu e o `tsnd` segue esperando mudança).
+- O inspector do Node (`--inspect`, em qualquer porta) fica fora do host. Só os processos com `--inspect`, `--inspect-brk` ou `--inspect-wait` na linha de comando são checados: cada porta nova deles recebe um `GET /json/version` uma vez, e a que responde com `Protocol-Version` é o inspector. Processos sem essas flags nunca recebem requisição. Quem liga o inspector só por `NODE_OPTIONS` não é checado; nesse caso, esconda a porta com o `ignore` de `hostsByRepo`.
+- Endereço `0.0.0.0`, `::` ou loopback aparece como `localhost`; um IP específico aparece como é.
 
 JSON estrito (sem comentários `//`).
 
