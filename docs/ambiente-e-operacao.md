@@ -45,7 +45,7 @@ Se você clonou este repositório só como **modelo**, copie esses arquivos para
 
 1. Organize seus repositórios como subpastas diretas da raiz do hub.
 2. Na **raiz do hub**, instale as dependências do próprio hub com `yarn`. Na primeira vez, use um terminal **interativo** para o fluxo de `install` nos sub-repositórios.
-3. Opcional: edite `repos.config.json` para ignorar pastas ou fixar a versão do Node por pasta.
+3. Opcional: copie `repos.config.example.json` para `repos.config.json` (que não é versionado) e edite para ignorar pastas ou fixar a versão do Node por pasta.
 4. No dia a dia: `yarn install`, `yarn dev`, `yarn test`, `yarn setup`, `yarn switch <branch>` ou `yarn pull`.
 
 ---

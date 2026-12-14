@@ -1,0 +1,8 @@
+{
+  "ignore": ["node_modules", ".git"],
+  "nodeVersionByRepo": {
+    "repo1": "22.0.0"
+  },
+  "testCommandByRepo": {},
+  "hostsByRepo": {}
+}
