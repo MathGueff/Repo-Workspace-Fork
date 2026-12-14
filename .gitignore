@@ -19,3 +19,7 @@ vision-notify-web
 docs
 .specs
 
+
+# Config local por máquina (gerada/alterada pelo `yarn open` e pelo dev)
+.vscode/settings.json
+repos.config.json
