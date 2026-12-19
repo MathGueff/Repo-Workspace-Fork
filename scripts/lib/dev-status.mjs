@@ -152,10 +152,12 @@ export function markDependenciesInstalled(cwd) {
 
 /**
  * Branch atual (ou hash curto em HEAD destacado).
+ * Retorna null se a pasta não tiver seu próprio `.git` (evita herdar o repo pai).
  * @param {string} cwd
  * @returns {string | null}
  */
 export function currentBranch(cwd) {
+  if (!fs.existsSync(path.join(cwd, ".git"))) return null;
   const r = runGit(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
   if (r.exitCode !== 0) return null;
   if (r.text !== "HEAD") return r.text;

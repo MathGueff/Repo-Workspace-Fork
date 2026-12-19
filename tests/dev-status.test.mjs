@@ -3,8 +3,11 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import {
   DEPS_MARKER,
+  collectRepoInfo,
+  currentBranch,
   dependencyState,
   formatDuration,
   formatStatusLines,
@@ -233,5 +236,28 @@ describe("formatStatusLines", () => {
       "   1. core  parado às 10:40 · instalando… · oculto pelo focus",
       "      git indisponível",
     ]);
+  });
+});
+
+describe("currentBranch / collectRepoInfo", () => {
+  it("não herda branch nem arquivos alterados de um repositório git pai", () => {
+    const parent = tempRepo();
+    const child = path.join(parent, "service-without-git");
+    try {
+      fs.mkdirSync(child);
+      const init = spawnSync("git", ["init"], { cwd: parent, encoding: "utf8" });
+      assert.equal(init.status, 0);
+      fs.writeFileSync(path.join(parent, "dirty.txt"), "alterado");
+
+      assert.equal(currentBranch(child), null);
+      const info = collectRepoInfo(child);
+      assert.equal(info.branch, null);
+      assert.equal(info.dirty, 0);
+      assert.equal(info.ahead, 0);
+      assert.equal(info.behind, 0);
+      assert.equal(info.hasUpstream, false);
+    } finally {
+      fs.rmSync(parent, { recursive: true, force: true });
+    }
   });
 });
