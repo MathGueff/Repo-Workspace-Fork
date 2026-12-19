@@ -91,8 +91,8 @@ const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
 /** Operações que não podem rodar duas ao mesmo tempo. */
 const REPO_OPS = new Set(["install", "test", "pull", "switch", "sync", "create-branch", "open"]);
 
-/** Argumentos que vêm depois dos repos (branch, nova + origem). */
-const TRAILING_ARGS = { switch: ["<branch>"], sync: ["<branch>"], "create-branch": ["<nova>", "<origem>"] };
+/** Quantos argumentos vêm antes dos repos (branch, nova + origem). */
+const LEADING_ARGS = { switch: ["<branch>"], sync: ["<branch>"], "create-branch": ["<nova>", "<origem>"] };
 
 /** Operações de repo que exigem repo explícito (as outras usam os do dev). */
 const NEEDS_TARGETS = new Set(["install", "test", "switch", "sync", "create-branch"]);
@@ -1015,20 +1015,18 @@ export function superviseCommands(descriptors, opts = {}) {
         return;
       }
 
-      // Repos primeiro, depois branch (ou nova + origem): "sync core main".
-      const trailing = TRAILING_ARGS[action] ?? [];
-      const split = args.length - trailing.length;
-      const params = trailing.length ? args.slice(Math.max(split, 0)) : [];
-      let targets = trailing.length ? args.slice(0, Math.max(split, 0)) : args;
+      const leading = LEADING_ARGS[action] ?? [];
+      const params = args.slice(0, leading.length);
+      let targets = args.slice(leading.length);
       if (
         pickRepos &&
-        params.length === trailing.length &&
+        params.length === leading.length &&
         NEEDS_TARGETS.has(action) &&
         targets.length === 0
       ) {
         // Só os do dev; repo de fora continua valendo pelo nome ("install mailer").
         if (names.length === 0) {
-          warn(`Nenhum repo no dev. Use: ${action} ${["<repo...>", ...trailing].join(" ")}.`);
+          warn(`Nenhum repo no dev. Use: ${action} ${[...leading, "<repo...>"].join(" ")}.`);
           return;
         }
         const picked = await chooseRepos([...names], repoOpMessage(action, params));
@@ -1039,8 +1037,8 @@ export function superviseCommands(descriptors, opts = {}) {
         if (shuttingDown) return;
         targets = picked;
       }
-      if (params.length < trailing.length || (NEEDS_TARGETS.has(action) && targets.length === 0)) {
-        warn(`Uso: ${action} ${["<repo...>", ...trailing].join(" ")} ("all" = repos do dev).`);
+      if (params.length < leading.length || (NEEDS_TARGETS.has(action) && targets.length === 0)) {
+        warn(`Uso: ${action} ${[...leading, "<repo...>"].join(" ")} (ou "all").`);
         return;
       }
       if (targets.length === 0) targets = ["all"];
@@ -1055,7 +1053,7 @@ export function superviseCommands(descriptors, opts = {}) {
         return;
       }
 
-      opRunning = [action, ...matched, ...params].join(" ");
+      opRunning = [action, ...params, ...matched].join(" ");
       try {
         if (action === "install") {
           for (const name of matched) {

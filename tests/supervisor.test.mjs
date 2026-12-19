@@ -39,18 +39,18 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand("q").action, "quit");
     assert.equal(parseControlCommand("i core").action, "install");
     assert.equal(parseControlCommand("pull").action, "pull");
-    assert.deepEqual(parseControlCommand("co core main"), {
+    assert.deepEqual(parseControlCommand("co main core"), {
       action: "switch",
-      targets: ["core", "main"],
+      targets: ["main", "core"],
     });
-    assert.equal(parseControlCommand("checkout core main").action, "switch");
+    assert.equal(parseControlCommand("checkout main core").action, "switch");
     assert.equal(parseControlCommand("r core").action, "restart");
     assert.equal(parseControlCommand(".").action, "quit");
     assert.equal(parseControlCommand("rm core").action, "remove");
-    assert.equal(parseControlCommand("cb core feat/x main").action, "create-branch");
+    assert.equal(parseControlCommand("cb feat/x main core").action, "create-branch");
     assert.equal(parseControlCommand("test core").action, "test");
     assert.equal(parseControlCommand("open").action, "open");
-    assert.equal(parseControlCommand("sync all main").action, "sync");
+    assert.equal(parseControlCommand("sync main all").action, "sync");
     assert.equal(parseControlCommand("br").action, "branches");
   });
 
@@ -120,7 +120,7 @@ describe("HELP_TEXT", () => {
     const col = (label) => lines[0].indexOf(label);
     const co = lines.find((l) => l.trimStart().startsWith("switch"));
     assert.equal(co.indexOf("checkout, co"), col("Alias"));
-    assert.equal(co.indexOf("<repo...> <branch>"), col("Parâmetros"));
+    assert.equal(co.indexOf("<branch> <repo...>"), col("Parâmetros"));
     assert.equal(co.indexOf("troca de branch"), col("Descrição"));
     assert.doesNotMatch(HELP_TEXT, /Pull\/checkout não reiniciam/);
   });
@@ -418,9 +418,9 @@ describe("superviseCommands: operações de repo", () => {
     await waitFor(() => /Resumo: ok/.test(out.read()));
 
     input.write("checkout main\n");
-    await waitFor(() => /Uso: switch <repo\.\.\.> <branch>/.test(out.read()));
+    await waitFor(() => /Uso: switch <branch> <repo\.\.\.>/.test(out.read()));
 
-    input.write("co al feat/x\n");
+    input.write("co feat/x al\n");
     await waitFor(() => calls.some((c) => c[0] === "checkout"));
     assert.deepEqual(calls.find((c) => c[0] === "checkout"), [
       "checkout",
@@ -951,7 +951,7 @@ describe("superviseCommands: comandos do hub", () => {
     input.write("pull nope\n");
     await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
 
-    input.write("cb zeta 1 feat/x main\n");
+    input.write("cb feat/x main zeta 1\n");
     await waitFor(() => calls.some((c) => c[0] === "create-branch"));
     assert.deepEqual(calls.find((c) => c[0] === "create-branch"), [
       "create-branch",

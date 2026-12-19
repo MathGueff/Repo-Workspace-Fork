@@ -8,10 +8,10 @@
  *   yarn setup [-- api]     → yarn sequencial + yarn dev paralelo (mesma seleção)
  *   yarn open [-- api]      → ativa repos no Source Control (substitui a lista)
  *   yarn run open -- --reset          → zera a seleção (mantém a raiz) e remove os markers
- *   yarn switch [--all | repo1 repo2] <branch>
- *   yarn sync [--all | repo1 repo2] <branch>
+ *   yarn switch <branch> [-- --all | -- repo1 repo2]
+ *   yarn sync <branch> [-- --all | -- repo1 repo2]
  *   yarn pull [-- --all | -- repo1 repo2]
- *   yarn create-branch [--all | repo1 repo2] <nova> <origem>
+ *   yarn create-branch <nova> <origem> [-- --all | -- repo1 repo2]
  *   REPOS_SKIP_PROMPT=1 yarn dev
  *   --root <path> / REPOS_ROOT / --config <file>  (raiz/config externos)
  *
@@ -171,6 +171,7 @@ async function runParallelScript(parsed, config, scriptName, root) {
  * @param {string} root
  */
 async function startDev(selected, config, root) {
+  console.error("\n→ Iniciando dev nos selecionados com script/task dev…");
   await runDevParallel(selected, config, root);
   console.error("Encerrado.");
 }

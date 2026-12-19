@@ -173,9 +173,8 @@ function parseBranchModeArgs(mode, rest) {
     positional.push(arg);
   }
 
-  // Repos primeiro, branch por último: `yarn sync core api main`.
   if (!branch && positional.length > 0) {
-    branch = positional.pop();
+    branch = positional.shift();
   }
 
   if (repos.length === 0 && positional.length > 0) {
@@ -183,7 +182,7 @@ function parseBranchModeArgs(mode, rest) {
   }
 
   if (!branch) {
-    throw new Error(`Informe a branch: yarn ${mode} [repo...] <branch>`);
+    throw new Error(`Informe a branch: yarn ${mode} <branch>`);
   }
 
   return { mode, branch, all, cliRepos: repos };
@@ -245,13 +244,12 @@ function parseCreateBranchModeArgs(mode, rest) {
     positional.push(arg);
   }
 
-  // Repos primeiro, depois nova e origem: `yarn create-branch core feature/x main`.
-  if (!sourceBranch && positional.length > 0) {
-    sourceBranch = positional.pop();
+  if (!newBranch && positional.length > 0) {
+    newBranch = positional.shift();
   }
 
-  if (!newBranch && positional.length > 0) {
-    newBranch = positional.pop();
+  if (!sourceBranch && positional.length > 0) {
+    sourceBranch = positional.shift();
   }
 
   if (repos.length === 0 && positional.length > 0) {
@@ -260,7 +258,7 @@ function parseCreateBranchModeArgs(mode, rest) {
 
   if (!newBranch || !sourceBranch) {
     throw new Error(
-      "Informe a nova branch e a origem: yarn create-branch [repo...] <nova> <origem>",
+      "Informe a nova branch e a origem: yarn create-branch <nova> <origem>",
     );
   }
 
@@ -279,16 +277,15 @@ export function printHelp() {
   yarn run open -- --reset
   yarn branches             → lista cada repo git com a branch atual (somente leitura)
   yarn branches -- core api
-  yarn switch <branch>      → troca de branch nos clones git (menu)
-  yarn switch --all <branch>
-  yarn switch core api <branch>
-  yarn sync <branch>        → switch + fetch + pull --ff-only (menu)
-  yarn sync --all <branch>
-  yarn sync core nexus <branch>
-  yarn create-branch <nova> <origem>  → git switch -c a partir da origem (menu)
-  yarn create-branch --all feature/x main
-  yarn create-branch core nexus feature/x main
-  yarn create-branch core feature/x -f main
+  yarn switch <branch>      → troca de branch nos clones git
+  yarn switch <branch> -- --all
+  yarn switch <branch> -- core api
+  yarn sync <branch>        → switch + fetch + pull --ff-only
+  yarn sync <branch> -- --all
+  yarn sync <branch> -- core nexus
+  yarn create-branch <nova> <origem>  → git switch -c a partir da origem
+  yarn create-branch feature/x main -- --all
+  yarn create-branch feature/x -f main -- core nexus
   yarn pull                 → git fetch + pull --ff-only (branch atual)
   yarn pull -- --all
   yarn pull -- core nexus
