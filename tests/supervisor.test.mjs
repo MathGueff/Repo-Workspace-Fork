@@ -613,7 +613,7 @@ describe("superviseCommands: menu nos comandos que exigem repo", () => {
     // switch sem branch: nada de menu, só o uso.
     const before = calls.length;
     input.write("switch\n");
-    await waitFor(() => /Uso: switch <repo\.\.\.> <branch>/.test(out.read()));
+    await waitFor(() => /Uso: switch <branch> <repo\.\.\.>/.test(out.read()));
     assert.equal(calls.length, before);
 
     // focus: abre marcado com o foco atual; nenhum marcado = todos.
