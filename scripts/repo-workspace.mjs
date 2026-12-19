@@ -34,6 +34,7 @@ import {
   pullRepos,
 } from "./lib/git.mjs";
 import { resolveRoot } from "./lib/root.mjs";
+import { runDevReselectLoop } from "./lib/dev-loop.mjs";
 import { runDevSupervised } from "./lib/supervisor.mjs";
 import {
   runCommandsParallel,
@@ -43,6 +44,22 @@ import { resolveSelection } from "./lib/select.mjs";
 import { resolveTestCommands } from "./lib/test.mjs";
 import { activateRepos, readScanRepositories } from "./lib/workspace.mjs";
 import path from "node:path";
+
+/**
+ * Loop pós-Ctrl+C só faz sentido quando a seleção veio do multiselect.
+ * @param {{ all: boolean, cliRepos: string[] }} parsed
+ * @param {string} [skipPromptEnv]
+ */
+function isInteractiveSelection(
+  parsed,
+  skipPromptEnv = process.env.REPOS_SKIP_PROMPT,
+) {
+  return (
+    !parsed.all &&
+    parsed.cliRepos.length === 0 &&
+    skipPromptEnv !== "1"
+  );
+}
 
 /**
  * @param {object} parsed
@@ -150,20 +167,16 @@ async function runParallelScript(parsed, config, scriptName, root) {
   );
   if (selected === null) return;
 
-  await startDev(selected, config, root);
-}
-
-/**
- * Sobe o dev supervisionado. Ctrl+C (ou `q`) para todos e encerra; para
- * mudar quais repos rodam sem reiniciar, use `add` / `stop` dentro do dev.
- * @param {string[]} selected
- * @param {object} config
- * @param {string} root
- */
-async function startDev(selected, config, root) {
+  const discovered = discoverWorkspaceRepos(config, root);
   console.error("\n→ Iniciando dev nos selecionados com script/task dev…");
-  await runDevParallel(selected, config, root);
-  console.error("Encerrado.");
+  await runDevReselectLoop({
+    initialSelected: selected,
+    discovered,
+    interactiveLoop: isInteractiveSelection(parsed),
+    config,
+    root,
+    runParallel: runDevParallel,
+  });
 }
 
 async function runTests(parsed, config, root) {
@@ -220,7 +233,16 @@ async function runSetup(parsed, config, root) {
 
   installSelected(selected, config, root);
 
-  await startDev(selected, config, root);
+  const discovered = discoverWorkspaceRepos(config, root);
+  console.error("\n→ Iniciando dev nos selecionados com script/task dev…");
+  await runDevReselectLoop({
+    initialSelected: selected,
+    discovered,
+    interactiveLoop: isInteractiveSelection(parsed),
+    config,
+    root,
+    runParallel: runDevParallel,
+  });
 }
 
 async function runOpen(parsed, config, root) {
