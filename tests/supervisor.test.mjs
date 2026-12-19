@@ -1,4 +1,4 @@
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
@@ -16,8 +16,29 @@ import {
   formatRuler,
   resolveTargets,
   sanitizeLine,
-  superviseCommands,
+  superviseCommands as rawSuperviseCommands,
 } from "../scripts/lib/supervisor.mjs";
+
+const activeSupervisors = [];
+afterEach(async () => {
+  while (activeSupervisors.length) {
+    const entry = activeSupervisors.pop();
+    if (entry.finished) continue;
+    entry.input?.write("q\n");
+    entry.input?.end();
+    await entry.done.catch(() => {});
+  }
+});
+
+// Garante encerramento de supervisores mesmo quando um assert/waitFor falha no meio do teste.
+function superviseCommands(descriptors, options = {}) {
+  const entry = { input: options.input, finished: false, done: null };
+  entry.done = rawSuperviseCommands(descriptors, options).finally(() => {
+    entry.finished = true;
+  });
+  activeSupervisors.push(entry);
+  return entry.done;
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Sem consultar o SO de verdade: nenhum teste abre porta.
