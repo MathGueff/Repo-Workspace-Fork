@@ -135,18 +135,40 @@ describe("readScanRepositories", () => {
   });
 });
 
+describe("persistScanRepositories — raiz", () => {
+  it("mantém a raiz sem duplicar quando já vem na seleção", () => {
+    const root = tmpRoot("repo-persist-root-");
+    try {
+      const result = persistScanRepositories(root, ["api", ".", "api"]);
+      assert.deepEqual(result.list, [".", "api"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("readScanRepositories não devolve a raiz como seleção", () => {
+    const root = tmpRoot("repo-read-root-");
+    try {
+      persistScanRepositories(root, ["api"]);
+      assert.deepEqual(readScanRepositories(root), ["api"]);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("persistScanRepositories", () => {
   it("cria .vscode/settings.json com as três chaves", () => {
     const root = tmpRoot("repo-persist-");
     try {
       const result = persistScanRepositories(root, ["api", "core"]);
       assert.equal(result.error, null);
-      assert.deepEqual(result.list, ["api", "core"]);
+      assert.deepEqual(result.list, [".", "api", "core"]);
 
       const settings = readSettings(root);
       assert.equal(settings["git.autoRepositoryDetection"], "subFolders");
       assert.equal(settings["git.repositoryScanMaxDepth"], 0);
-      assert.deepEqual(settings["git.scanRepositories"], ["api", "core"]);
+      assert.deepEqual(settings["git.scanRepositories"], [".", "api", "core"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -173,7 +195,7 @@ describe("persistScanRepositories", () => {
 
       const settings = readSettings(root);
       assert.equal(settings["editor.tabSize"], 4);
-      assert.deepEqual(settings["git.scanRepositories"], ["api"]);
+      assert.deepEqual(settings["git.scanRepositories"], [".", "api"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -184,8 +206,8 @@ describe("persistScanRepositories", () => {
     try {
       persistScanRepositories(root, ["web", "api"]);
       const result = persistScanRepositories(root, ["core"]);
-      assert.deepEqual(result.list, ["core"]);
-      assert.deepEqual(readSettings(root)["git.scanRepositories"], ["core"]);
+      assert.deepEqual(result.list, [".", "core"]);
+      assert.deepEqual(readSettings(root)["git.scanRepositories"], [".", "core"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -339,7 +361,7 @@ describe("activateRepos", () => {
       assert.equal(result.ok, true);
       assert.deepEqual(result.activated, ["api", "web"]);
       assert.ok(fs.existsSync(markerPath(root, "api")));
-      assert.deepEqual(readSettings(root)["git.scanRepositories"], ["api", "web"]);
+      assert.deepEqual(readSettings(root)["git.scanRepositories"], [".", "api", "web"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -355,7 +377,7 @@ describe("activateRepos", () => {
 
       assert.deepEqual(result.activated, ["api"]);
       assert.deepEqual(result.skipped, ["docs"]);
-      assert.deepEqual(readSettings(root)["git.scanRepositories"], ["api"]);
+      assert.deepEqual(readSettings(root)["git.scanRepositories"], [".", "api"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }
@@ -413,7 +435,7 @@ describe("activateRepos", () => {
       const result = activateRepos(["api"], root);
 
       assert.equal(result.ok, true);
-      assert.deepEqual(readSettings(root)["git.scanRepositories"], ["api"]);
+      assert.deepEqual(readSettings(root)["git.scanRepositories"], [".", "api"]);
       assert.ok(fs.existsSync(markerPath(root, "api")));
       assert.ok(
         !fs.existsSync(markerPath(root, "web")),
@@ -435,7 +457,7 @@ describe("activateRepos", () => {
 
       assert.equal(result.ok, true);
       assert.deepEqual(result.activated, []);
-      assert.deepEqual(readSettings(root)["git.scanRepositories"], []);
+      assert.deepEqual(readSettings(root)["git.scanRepositories"], ["."]);
       assert.ok(!fs.existsSync(markerPath(root, "api")));
       assert.ok(!fs.existsSync(markerPath(root, "web")));
     } finally {
@@ -460,7 +482,7 @@ describe("activateRepos", () => {
       assert.equal(settings["editor.tabSize"], 2);
       assert.equal(settings["git.autoRepositoryDetection"], "subFolders");
       assert.equal(settings["git.repositoryScanMaxDepth"], 0);
-      assert.deepEqual(settings["git.scanRepositories"], ["api"]);
+      assert.deepEqual(settings["git.scanRepositories"], [".", "api"]);
     } finally {
       fs.rmSync(root, { recursive: true, force: true });
     }

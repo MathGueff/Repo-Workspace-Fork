@@ -17,23 +17,30 @@ export function buildChoices(candidates, titleFor, preselected) {
 }
 
 /**
+ * Multiselect de repos.
+ *
  * @param {string[]} candidates
  * @param {string} message
  * @param {(name: string) => string} [titleFor]
- * @param {{ preselected?: Set<string>, min?: number }} [opts]
+ * @param {{
+ *   preselected?: Set<string>,
+ *   min?: number,
+ *   stdin?: NodeJS.ReadableStream,
+ *   stdout?: NodeJS.WritableStream,
+ * }} [opts]
  * @param {typeof prompts} [promptFn] injetável só para teste: o multiselect
  *   real precisa de TTY, e é este repasse — min e choices pré-marcados —
  *   que decide se `open` abre marcado e se dá para desmarcar tudo.
- * @returns {Promise<string[]>}
+ * @returns {Promise<string[] | null>} null = cancelado (Esc / Ctrl+C)
  */
-export async function pickRepos(
+export async function promptRepos(
   candidates,
   message,
   titleFor = (name) => name,
   opts = {},
   promptFn = prompts,
 ) {
-  const { preselected = new Set(), min = 1 } = opts;
+  const { preselected = new Set(), min = 1, stdin, stdout } = opts;
 
   const response = await promptFn({
     type: "multiselect",
@@ -43,13 +50,36 @@ export async function pickRepos(
     hint: "- Barra de espaço alterna. Enter confirma.",
     instructions: false,
     min,
+    ...(stdin ? { stdin } : {}),
+    ...(stdout ? { stdout } : {}),
   });
 
-  if (response.repos === undefined) {
+  return response.repos ?? null;
+}
+
+/**
+ * {@link promptRepos} que encerra o processo se cancelado (comandos do hub).
+ *
+ * @param {string[]} candidates
+ * @param {string} message
+ * @param {(name: string) => string} [titleFor]
+ * @param {{ preselected?: Set<string>, min?: number }} [opts]
+ * @param {typeof prompts} [promptFn]
+ * @returns {Promise<string[]>}
+ */
+export async function pickRepos(
+  candidates,
+  message,
+  titleFor = (name) => name,
+  opts = {},
+  promptFn = prompts,
+) {
+  const repos = await promptRepos(candidates, message, titleFor, opts, promptFn);
+  if (repos === null) {
     console.error("Cancelado.");
     process.exit(0);
   }
-  return response.repos;
+  return repos;
 }
 
 /**

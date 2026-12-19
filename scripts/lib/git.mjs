@@ -78,10 +78,32 @@ export function currentBranchName(repoPath) {
 }
 
 /**
- * @param {{ branch: string, repos: string[], reposRoot?: string }} options
+ * Lista cada repo com a branch atual. Somente leitura.
+ * @param {{ repos: string[], reposRoot?: string, log?: (line: string) => void }} options
+ * @returns {{ name: string, branch: string }[]}
+ */
+export function listBranches({ repos, reposRoot = ROOT, log = console.log }) {
+  const rows = repos.map((name) => ({
+    name,
+    branch: currentBranchName(join(reposRoot, name)),
+  }));
+  const width = Math.max(0, ...rows.map((r) => r.name.length));
+  for (const { name, branch } of rows) {
+    log(`${name.padEnd(width)}  ${branch}`);
+  }
+  return rows;
+}
+
+/**
+ * @param {{ branch: string, repos: string[], reposRoot?: string, log?: (line: string) => void }} options
  * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
  */
-export function checkoutRepos({ branch, repos, reposRoot = ROOT }) {
+export function checkoutRepos({
+  branch,
+  repos,
+  reposRoot = ROOT,
+  log = console.log,
+}) {
   let okCount = 0;
   let errorCount = 0;
   let skippedCount = 0;
@@ -91,25 +113,25 @@ export function checkoutRepos({ branch, repos, reposRoot = ROOT }) {
     const prefix = `[${name}]`;
 
     if (!existsSync(repoPath)) {
-      console.log(`${prefix} erro: pasta não encontrada (${repoPath})`);
+      log(`${prefix} erro: pasta não encontrada (${repoPath})`);
       errorCount++;
       continue;
     }
 
     if (!isGitRepo(repoPath)) {
-      console.log(`${prefix} erro: não é um repositório git`);
+      log(`${prefix} erro: não é um repositório git`);
       errorCount++;
       continue;
     }
 
     const status = runGit(repoPath, ["status", "--porcelain"]);
     if (status.exitCode !== 0) {
-      console.log(`${prefix} erro: falha ao ler status (${status.text})`);
+      log(`${prefix} erro: falha ao ler status (${status.text})`);
       errorCount++;
       continue;
     }
     if (status.text !== "") {
-      console.log(`${prefix} pulado: working tree sujo`);
+      log(`${prefix} pulado: working tree sujo`);
       skippedCount++;
       continue;
     }
@@ -117,7 +139,7 @@ export function checkoutRepos({ branch, repos, reposRoot = ROOT }) {
     const fromBranch = currentBranchName(repoPath);
 
     if (fromBranch === branch) {
-      console.log(`${prefix} ok: já em ${branch}`);
+      log(`${prefix} ok: já em ${branch}`);
       okCount++;
       continue;
     }
@@ -128,7 +150,7 @@ export function checkoutRepos({ branch, repos, reposRoot = ROOT }) {
     } else if (remoteBranchExists(repoPath, branch)) {
       switchResult = runGit(repoPath, ["switch", "--track", `origin/${branch}`]);
     } else {
-      console.log(
+      log(
         `${prefix} erro: branch '${branch}' não encontrada (local nem origin/${branch})`,
       );
       errorCount++;
@@ -137,17 +159,17 @@ export function checkoutRepos({ branch, repos, reposRoot = ROOT }) {
 
     if (switchResult.exitCode !== 0) {
       const reason = switchResult.text || `exit ${switchResult.exitCode}`;
-      console.log(`${prefix} erro: falha no switch (${reason})`);
+      log(`${prefix} erro: falha no switch (${reason})`);
       errorCount++;
       continue;
     }
 
-    console.log(`${prefix} ok: ${fromBranch} -> ${branch}`);
+    log(`${prefix} ok: ${fromBranch} -> ${branch}`);
     okCount++;
   }
 
-  console.log("");
-  console.log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
+  log("");
+  log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
 
   return {
     okCount,
@@ -161,10 +183,10 @@ export function checkoutRepos({ branch, repos, reposRoot = ROOT }) {
  * `git fetch` + `git pull --ff-only` na branch atual de cada clone.
  * Working tree sujo ou detached HEAD → pulado (sem stash/merge/force).
  *
- * @param {{ repos: string[], reposRoot?: string }} options
+ * @param {{ repos: string[], reposRoot?: string, log?: (line: string) => void }} options
  * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
  */
-export function pullRepos({ repos, reposRoot = ROOT }) {
+export function pullRepos({ repos, reposRoot = ROOT, log = console.log }) {
   let okCount = 0;
   let errorCount = 0;
   let skippedCount = 0;
@@ -174,32 +196,32 @@ export function pullRepos({ repos, reposRoot = ROOT }) {
     const prefix = `[${name}]`;
 
     if (!existsSync(repoPath)) {
-      console.log(`${prefix} erro: pasta não encontrada (${repoPath})`);
+      log(`${prefix} erro: pasta não encontrada (${repoPath})`);
       errorCount++;
       continue;
     }
 
     if (!isGitRepo(repoPath)) {
-      console.log(`${prefix} erro: não é um repositório git`);
+      log(`${prefix} erro: não é um repositório git`);
       errorCount++;
       continue;
     }
 
     const status = runGit(repoPath, ["status", "--porcelain"]);
     if (status.exitCode !== 0) {
-      console.log(`${prefix} erro: falha ao ler status (${status.text})`);
+      log(`${prefix} erro: falha ao ler status (${status.text})`);
       errorCount++;
       continue;
     }
     if (status.text !== "") {
-      console.log(`${prefix} pulado: working tree sujo`);
+      log(`${prefix} pulado: working tree sujo`);
       skippedCount++;
       continue;
     }
 
     const branch = currentBranchName(repoPath);
     if (!branch || branch === "(detached)") {
-      console.log(`${prefix} pulado: HEAD detached`);
+      log(`${prefix} pulado: HEAD detached`);
       skippedCount++;
       continue;
     }
@@ -207,7 +229,7 @@ export function pullRepos({ repos, reposRoot = ROOT }) {
     const fetchResult = runGit(repoPath, ["fetch", "origin"]);
     if (fetchResult.exitCode !== 0) {
       const reason = fetchResult.text || `exit ${fetchResult.exitCode}`;
-      console.log(`${prefix} erro: falha no fetch (${reason})`);
+      log(`${prefix} erro: falha no fetch (${reason})`);
       errorCount++;
       continue;
     }
@@ -215,18 +237,18 @@ export function pullRepos({ repos, reposRoot = ROOT }) {
     const pullResult = runGit(repoPath, ["pull", "--ff-only"]);
     if (pullResult.exitCode !== 0) {
       const reason = pullResult.text || `exit ${pullResult.exitCode}`;
-      console.log(`${prefix} erro: falha no pull --ff-only (${reason})`);
+      log(`${prefix} erro: falha no pull --ff-only (${reason})`);
       errorCount++;
       continue;
     }
 
     const detail = pullResult.text || "Already up to date.";
-    console.log(`${prefix} ok: ${branch} — ${detail.split("\n")[0]}`);
+    log(`${prefix} ok: ${branch} — ${detail.split("\n")[0]}`);
     okCount++;
   }
 
-  console.log("");
-  console.log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
+  log("");
+  log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
 
   return {
     okCount,
@@ -240,10 +262,15 @@ export function pullRepos({ repos, reposRoot = ROOT }) {
  * Fetch + switch para `branch` + pull --ff-only (um passo por repo).
  * Working tree sujo → pulado (sem stash/merge/force).
  *
- * @param {{ branch: string, repos: string[], reposRoot?: string }} options
+ * @param {{ branch: string, repos: string[], reposRoot?: string, log?: (line: string) => void }} options
  * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
  */
-export function syncRepos({ branch, repos, reposRoot = ROOT }) {
+export function syncRepos({
+  branch,
+  repos,
+  reposRoot = ROOT,
+  log = console.log,
+}) {
   let okCount = 0;
   let errorCount = 0;
   let skippedCount = 0;
@@ -253,25 +280,25 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
     const prefix = `[${name}]`;
 
     if (!existsSync(repoPath)) {
-      console.log(`${prefix} erro: pasta não encontrada (${repoPath})`);
+      log(`${prefix} erro: pasta não encontrada (${repoPath})`);
       errorCount++;
       continue;
     }
 
     if (!isGitRepo(repoPath)) {
-      console.log(`${prefix} erro: não é um repositório git`);
+      log(`${prefix} erro: não é um repositório git`);
       errorCount++;
       continue;
     }
 
     const status = runGit(repoPath, ["status", "--porcelain"]);
     if (status.exitCode !== 0) {
-      console.log(`${prefix} erro: falha ao ler status (${status.text})`);
+      log(`${prefix} erro: falha ao ler status (${status.text})`);
       errorCount++;
       continue;
     }
     if (status.text !== "") {
-      console.log(`${prefix} pulado: working tree sujo`);
+      log(`${prefix} pulado: working tree sujo`);
       skippedCount++;
       continue;
     }
@@ -281,7 +308,7 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
     const fetchResult = runGit(repoPath, ["fetch", "origin"]);
     if (fetchResult.exitCode !== 0) {
       const reason = fetchResult.text || `exit ${fetchResult.exitCode}`;
-      console.log(`${prefix} erro: falha no fetch (${reason})`);
+      log(`${prefix} erro: falha no fetch (${reason})`);
       errorCount++;
       continue;
     }
@@ -297,7 +324,7 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
           `origin/${branch}`,
         ]);
       } else {
-        console.log(
+        log(
           `${prefix} erro: branch '${branch}' não encontrada (local nem origin/${branch})`,
         );
         errorCount++;
@@ -306,7 +333,7 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
 
       if (switchResult.exitCode !== 0) {
         const reason = switchResult.text || `exit ${switchResult.exitCode}`;
-        console.log(`${prefix} erro: falha no switch (${reason})`);
+        log(`${prefix} erro: falha no switch (${reason})`);
         errorCount++;
         continue;
       }
@@ -315,7 +342,7 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
     const pullResult = runGit(repoPath, ["pull", "--ff-only"]);
     if (pullResult.exitCode !== 0) {
       const reason = pullResult.text || `exit ${pullResult.exitCode}`;
-      console.log(`${prefix} erro: falha no pull --ff-only (${reason})`);
+      log(`${prefix} erro: falha no pull --ff-only (${reason})`);
       errorCount++;
       continue;
     }
@@ -323,12 +350,141 @@ export function syncRepos({ branch, repos, reposRoot = ROOT }) {
     const detail = pullResult.text || "Already up to date.";
     const switchPart =
       fromBranch === branch ? `já em ${branch}` : `${fromBranch} -> ${branch}`;
-    console.log(`${prefix} ok: ${switchPart} — ${detail.split("\n")[0]}`);
+    log(`${prefix} ok: ${switchPart} — ${detail.split("\n")[0]}`);
     okCount++;
   }
 
-  console.log("");
-  console.log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
+  log("");
+  log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
+
+  return {
+    okCount,
+    errorCount,
+    skippedCount,
+    exitCode: errorCount + skippedCount > 0 ? 1 : 0,
+  };
+}
+
+/**
+ * Cria e faz checkout de `newBranch` a partir de `sourceBranch` em cada clone.
+ * Faz fetch e parte de `origin/<origem>`, exceto se a local já contém o remoto.
+ * Working tree sujo → pulado. Nova branch já existente localmente → erro.
+ *
+ * @param {{ newBranch: string, sourceBranch: string, repos: string[], reposRoot?: string, log?: (line: string) => void }} options
+ * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
+ */
+export function createBranchRepos({
+  newBranch,
+  sourceBranch,
+  repos,
+  reposRoot = ROOT,
+  log = console.log,
+}) {
+  let okCount = 0;
+  let errorCount = 0;
+  let skippedCount = 0;
+
+  for (const name of repos) {
+    const repoPath = join(reposRoot, name);
+    const prefix = `[${name}]`;
+
+    if (!existsSync(repoPath)) {
+      log(`${prefix} erro: pasta não encontrada (${repoPath})`);
+      errorCount++;
+      continue;
+    }
+
+    if (!isGitRepo(repoPath)) {
+      log(`${prefix} erro: não é um repositório git`);
+      errorCount++;
+      continue;
+    }
+
+    const status = runGit(repoPath, ["status", "--porcelain"]);
+    if (status.exitCode !== 0) {
+      log(`${prefix} erro: falha ao ler status (${status.text})`);
+      errorCount++;
+      continue;
+    }
+    if (status.text !== "") {
+      log(`${prefix} pulado: working tree sujo`);
+      skippedCount++;
+      continue;
+    }
+
+    if (localBranchExists(repoPath, newBranch)) {
+      log(`${prefix} erro: branch '${newBranch}' já existe localmente`);
+      errorCount++;
+      continue;
+    }
+
+    const remotes = runGit(repoPath, ["remote"]);
+    const hasOrigin =
+      remotes.exitCode === 0 &&
+      remotes.text
+        .split("\n")
+        .map((line) => line.trim())
+        .includes("origin");
+
+    if (hasOrigin) {
+      const fetchResult = runGit(repoPath, ["fetch", "origin"]);
+      if (fetchResult.exitCode !== 0) {
+        const reason = fetchResult.text || `exit ${fetchResult.exitCode}`;
+        log(`${prefix} erro: falha no fetch (${reason})`);
+        errorCount++;
+        continue;
+      }
+    }
+
+    // Prefere origin/<origem> (recém-buscada) para não partir de uma local
+    // desatualizada; usa a local só se ela já contém o remoto (commits não enviados).
+    const hasLocal = localBranchExists(repoPath, sourceBranch);
+    const hasRemote = hasOrigin && remoteBranchExists(repoPath, sourceBranch);
+
+    /** @type {string | null} */
+    let startPoint = null;
+    if (hasRemote) {
+      const localContainsRemote =
+        hasLocal &&
+        runGit(repoPath, [
+          "merge-base",
+          "--is-ancestor",
+          `origin/${sourceBranch}`,
+          sourceBranch,
+        ]).exitCode === 0;
+      startPoint = localContainsRemote ? sourceBranch : `origin/${sourceBranch}`;
+    } else if (hasLocal) {
+      startPoint = sourceBranch;
+    }
+
+    if (!startPoint) {
+      log(
+        `${prefix} erro: branch de origem '${sourceBranch}' não encontrada (local nem origin/${sourceBranch})`,
+      );
+      errorCount++;
+      continue;
+    }
+
+    const createResult = runGit(repoPath, [
+      "switch",
+      "--no-track",
+      "-c",
+      newBranch,
+      startPoint,
+    ]);
+    if (createResult.exitCode !== 0) {
+      const reason = createResult.text || `exit ${createResult.exitCode}`;
+      log(`${prefix} erro: falha ao criar branch (${reason})`);
+      errorCount++;
+      continue;
+    }
+
+    log(`${prefix} ok: ${newBranch} ← ${startPoint}`);
+    okCount++;
+  }
+
+  log("");
+  log(`Resumo: ${okCount} ok, ${errorCount} erro, ${skippedCount} pulado`);
 
   return {
     okCount,

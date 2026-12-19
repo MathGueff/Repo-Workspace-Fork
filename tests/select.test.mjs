@@ -1,6 +1,9 @@
 import { describe, it } from "node:test";
 import assert from "node:assert/strict";
-import { buildChoices, pickRepos } from "../scripts/lib/select.mjs";
+import {
+  buildChoices,
+  pickRepos,
+} from "../scripts/lib/select.mjs";
 
 describe("buildChoices", () => {
   it("sem pré-marcação, nada vem selecionado", () => {

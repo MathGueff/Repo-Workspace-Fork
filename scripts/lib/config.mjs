@@ -1,6 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_ROOT } from "./root.mjs";
+import { DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
 
 const BUILTIN_IGNORE = ["node_modules", ".git", "scripts", "tests"];
 
@@ -8,9 +9,28 @@ const BUILTIN_IGNORE = ["node_modules", ".git", "scripts", "tests"];
  * @typedef {{
  *   ignore: string[],
  *   nodeVersionByRepo: Record<string, string>,
- *   testCommandByRepo: Record<string, string>
+ *   testCommandByRepo: Record<string, string>,
+ *   hostDetection: { throttleMs: number, idleMs: number, bootWindowMs: number },
+ *   hostsByRepo: Record<string, HostConfig>
  * }} ReposConfig
+ * @typedef {{ labels?: Record<string, string>, ignore?: number[] }} HostConfig
  */
+
+/**
+ * Tempos da detecção de host: os do arquivo valem quando são números >= 0.
+ *
+ * @param {unknown} raw
+ */
+export function resolveHostDetection(raw) {
+  const out = { ...DEFAULT_HOST_DETECTION };
+  if (raw && typeof raw === "object") {
+    for (const key of Object.keys(out)) {
+      const v = /** @type {Record<string, unknown>} */ (raw)[key];
+      if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[key] = v;
+    }
+  }
+  return out;
+}
 
 /**
  * @param {string} [root]
@@ -22,6 +42,8 @@ export function loadConfig(root = DEFAULT_ROOT, configPath = null) {
     ignore: [...BUILTIN_IGNORE],
     nodeVersionByRepo: {},
     testCommandByRepo: {},
+    hostDetection: { ...DEFAULT_HOST_DETECTION },
+    hostsByRepo: {},
   };
 
   const filePath = configPath
@@ -37,10 +59,27 @@ export function loadConfig(root = DEFAULT_ROOT, configPath = null) {
       ignore: [...defaults.ignore, ...(parsed.ignore || [])],
       nodeVersionByRepo: parsed.nodeVersionByRepo || {},
       testCommandByRepo: parsed.testCommandByRepo || {},
+      hostDetection: resolveHostDetection(parsed.hostDetection),
+      hostsByRepo: parsed.hostsByRepo || {},
     };
   } catch {
     return defaults;
   }
+}
+
+/**
+ * @param {{ ignore: string[] }} config
+ * @param {string} [root]
+ * @returns {string[]}
+ */
+function listSiblingDirs(config, root = DEFAULT_ROOT) {
+  const ignore = new Set(config.ignore);
+  if (!fs.existsSync(root)) return [];
+
+  return fs
+    .readdirSync(root, { withFileTypes: true })
+    .filter((d) => d.isDirectory() && !ignore.has(d.name))
+    .map((d) => d.name);
 }
 
 /**
@@ -50,15 +89,45 @@ export function loadConfig(root = DEFAULT_ROOT, configPath = null) {
  * @returns {string[]}
  */
 export function discoverPackageRepos(config, root = DEFAULT_ROOT) {
-  const ignore = new Set(config.ignore);
-  if (!fs.existsSync(root)) return [];
-
-  return fs
-    .readdirSync(root, { withFileTypes: true })
-    .filter((d) => d.isDirectory() && !ignore.has(d.name))
-    .map((d) => d.name)
+  return listSiblingDirs(config, root)
     .filter((name) => fs.existsSync(path.join(root, name, "package.json")))
     .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * Pastas sem package.json com deno.json.tasks.dev (string não vazia).
+ * @param {{ ignore: string[] }} config
+ * @param {string} [root]
+ * @returns {string[]}
+ */
+export function discoverDenoDevRepos(config, root = DEFAULT_ROOT) {
+  return listSiblingDirs(config, root)
+    .filter((name) => {
+      if (fs.existsSync(path.join(root, name, "package.json"))) return false;
+      const denoPath = path.join(root, name, "deno.json");
+      try {
+        const deno = JSON.parse(fs.readFileSync(denoPath, "utf8"));
+        const task = deno?.tasks?.dev;
+        return typeof task === "string" && task.trim().length > 0;
+      } catch {
+        return false;
+      }
+    })
+    .sort((a, b) => a.localeCompare(b));
+}
+
+/**
+ * União package + deno-dev para install / dev / setup.
+ * @param {{ ignore: string[] }} config
+ * @param {string} [root]
+ * @returns {string[]}
+ */
+export function discoverWorkspaceRepos(config, root = DEFAULT_ROOT) {
+  const names = new Set([
+    ...discoverPackageRepos(config, root),
+    ...discoverDenoDevRepos(config, root),
+  ]);
+  return [...names].sort((a, b) => a.localeCompare(b));
 }
 
 /**

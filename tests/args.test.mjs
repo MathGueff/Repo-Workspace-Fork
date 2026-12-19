@@ -29,7 +29,7 @@ describe("parseArgs", () => {
     assert.deepEqual(parsed.cliRepos, ["core"]);
   });
 
-  it("reconhece test, setup e open", () => {
+  it("reconhece test, setup, open e pull", () => {
     assert.equal(
       parseArgs(["node", "x", "test", "api"]).mode,
       "test",
@@ -42,6 +42,25 @@ describe("parseArgs", () => {
       parseArgs(["node", "x", "open"]).mode,
       "open",
     );
+    assert.equal(
+      parseArgs(["node", "x", "pull"]).mode,
+      "pull",
+    );
+  });
+
+  it("parseia pull com --all e repos", () => {
+    const parsed = parseArgs([
+      "node",
+      "x",
+      "pull",
+      "--all",
+      "--",
+      "core",
+      "api",
+    ]);
+    assert.equal(parsed.mode, "pull");
+    assert.equal(parsed.all, true);
+    assert.deepEqual(parsed.cliRepos, ["core", "api"]);
   });
 
   it("parseia pull com --all e repos", () => {
@@ -175,6 +194,50 @@ describe("parseArgs", () => {
       () => parseArgs(["node", "x", "dev", "--root"]),
       /Informe o valor de --root/,
     );
+  });
+
+  it("exige nova branch e origem em create-branch", () => {
+    assert.throws(
+      () => parseArgs(["node", "x", "create-branch"]),
+      /Informe a nova branch e a origem/,
+    );
+    assert.throws(
+      () => parseArgs(["node", "x", "create-branch", "feature/x"]),
+      /Informe a nova branch e a origem/,
+    );
+  });
+
+  it("parseia create-branch com nova, origem e repos", () => {
+    const parsed = parseArgs([
+      "node",
+      "x",
+      "create-branch",
+      "feature/x",
+      "main",
+      "--",
+      "core",
+      "nexus",
+    ]);
+    assert.equal(parsed.mode, "create-branch");
+    assert.equal(parsed.newBranch, "feature/x");
+    assert.equal(parsed.sourceBranch, "main");
+    assert.deepEqual(parsed.cliRepos, ["core", "nexus"]);
+  });
+
+  it("parseia create-branch com --from", () => {
+    const parsed = parseArgs([
+      "node",
+      "x",
+      "create-branch",
+      "feature/x",
+      "-f",
+      "production",
+      "-r",
+      "core",
+    ]);
+    assert.equal(parsed.newBranch, "feature/x");
+    assert.equal(parsed.sourceBranch, "production");
+    assert.deepEqual(parsed.cliRepos, ["core"]);
   });
 });
 

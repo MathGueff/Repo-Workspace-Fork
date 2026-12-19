@@ -7,3 +7,19 @@ yarn-error.log
 .env
 .env.*.local
 .superpowers/
+
+core
+auto-x-web
+uxvision-web
+mailer-server
+indiky-shorten
+indiky-server
+vision-notify-web
+
+docs
+.specs
+
+
+# Config local por máquina (gerada/alterada pelo `yarn open` e pelo dev)
+.vscode/settings.json
+repos.config.json
