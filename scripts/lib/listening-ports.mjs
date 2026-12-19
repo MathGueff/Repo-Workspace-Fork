@@ -109,6 +109,219 @@ export function enablesInspector(command) {
   return /(?:^|\s)--inspect(?:-brk|-wait)?(?:[=\s]|$)/.test(command);
 }
 
+const SHELL_EXES = new Set(["cmd", "sh", "bash", "zsh", "dash", "ksh", "powershell", "pwsh"]);
+
+/** Flags da CLI do Node que consomem o próximo argumento antes do script de entrada. */
+const NODE_FLAGS_WITH_ARG = new Set([
+  "-r",
+  "--require",
+  "--import",
+  "--loader",
+  "--experimental-loader",
+  "-C",
+  "--conditions",
+  "--env-file",
+  "--env-file-if-exists",
+  "--inspect-port",
+  "--title",
+  "--redirect-warnings",
+  "--diagnostic-dir",
+  "--heapsnapshot-signal",
+]);
+
+const NODE_EVAL_FLAGS = new Set(["-e", "--eval", "-p", "--print"]);
+
+/**
+ * Divide uma linha de comando em tokens preservando trechos entre aspas (sem
+ * tratar `\` como escape, para não quebrar caminhos do Windows).
+ *
+ * @param {string} command
+ * @returns {string[]}
+ */
+export function tokenizeCommand(command) {
+  const matches = String(command).match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g);
+  if (!matches) return [];
+  return matches.map((token) => token.replace(/["']/g, ""));
+}
+
+/** @param {string} token */
+function exeName(token) {
+  const base = token.split(/[\\/]/).pop() ?? "";
+  return base.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
+}
+
+/**
+ * Processo auxiliar do SO/ferramenta que não conta como instância viva da
+ * aplicação supervisionada (ex.: `conhost.exe` no Windows ou daemon `--service`
+ * do esbuild).
+ *
+ * @param {string} command
+ * @returns {boolean}
+ */
+export function isAuxiliaryCommand(command) {
+  const tokens = tokenizeCommand(command);
+  if (tokens.length === 0) return false;
+  const exe = exeName(tokens[0]);
+  if (exe === "conhost") return true;
+  if (exe === "esbuild" && tokens.slice(1).some((t) => t.startsWith("--service"))) return true;
+  return false;
+}
+
+/**
+ * Reconhece processos de watcher que sobem a aplicação como processo filho e
+ * permanecem vivos aguardando alterações quando o filho morre (`ts-node-dev`,
+ * `node-dev`, `nodemon`, `tsx watch`, `node --watch`). Exclui shells,
+ * gerenciadores de pacote, wrappers do filho (`wrap.js`) e watchers in-process
+ * (`vite`, `tsc --watch`, `jest --watch`).
+ *
+ * @param {string} command
+ * @returns {boolean}
+ */
+export function isWatcherCommand(command) {
+  const tokens = tokenizeCommand(command);
+  if (tokens.length === 0) return false;
+
+  let i = 0;
+  if (exeName(tokens[i]) === "env") {
+    i += 1;
+    while (
+      i < tokens.length &&
+      (tokens[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]))
+    ) {
+      i += 1;
+    }
+  }
+  if (i >= tokens.length) return false;
+
+  const exe = exeName(tokens[i]);
+  if (SHELL_EXES.has(exe)) return false;
+  if (exe === "tsnd" || exe === "ts-node-dev" || exe === "node-dev" || exe === "nodemon") {
+    return true;
+  }
+  if (exe === "tsx") {
+    const dashDash = tokens.indexOf("--", i + 1);
+    const slice = tokens.slice(i + 1, dashDash === -1 ? undefined : dashDash);
+    return slice.includes("watch");
+  }
+  if (exe !== "node" && exe !== "nodejs") return false;
+
+  let entry = "";
+  let entryIdx = -1;
+  for (let j = i + 1; j < tokens.length; j += 1) {
+    const tok = tokens[j];
+    if (
+      tok === "--watch" ||
+      tok === "--watch-path" ||
+      tok.startsWith("--watch=") ||
+      tok.startsWith("--watch-path=")
+    ) {
+      return true;
+    }
+    if (NODE_EVAL_FLAGS.has(tok)) return false;
+    if (NODE_FLAGS_WITH_ARG.has(tok)) {
+      j += 1;
+      continue;
+    }
+    if (tok === "--") {
+      entry = tokens[j + 1] ?? "";
+      entryIdx = j + 1;
+      break;
+    }
+    if (tok.startsWith("-")) continue;
+    entry = tok;
+    entryIdx = j;
+    break;
+  }
+  if (!entry) return false;
+
+  const norm = entry.replace(/\\/g, "/").toLowerCase();
+  if (/(?:^|\/)(?:yarn|npm|pnpm|corepack)(?:\/|-[a-z]+|\.[cm]?js$|$)/.test(norm)) return false;
+  if (/(?:^|\/)(?:ts-node-dev|node-dev)\/lib\/wrap\.js$/.test(norm)) return false;
+  if (
+    /(?:^|\/)(?:ts-node-dev|node-dev)\//.test(norm) ||
+    /\/\.bin\/(?:tsnd|ts-node-dev|node-dev)$/.test(norm)
+  ) {
+    return true;
+  }
+  if (/(?:^|\/)nodemon\//.test(norm) || /\/\.bin\/nodemon$/.test(norm)) return true;
+  if (/(?:^|\/)tsx\/.*cli\.[cm]?js$/.test(norm) || /\/\.bin\/tsx$/.test(norm)) {
+    const dashDash = tokens.indexOf("--", entryIdx + 1);
+    const slice = tokens.slice(entryIdx + 1, dashDash === -1 ? undefined : dashDash);
+    return slice.includes("watch");
+  }
+  return false;
+}
+
+/** @typedef {"active" | "idle" | "none"} WatcherState */
+
+/**
+ * Para cada `rootPid`, verifica na tabela de processos se há um watcher
+ * (`tsnd`, `nodemon`, `tsx watch`, `node --watch`) na árvore dele e se esse
+ * watcher ainda tem processo filho da aplicação rodando (`"active"`) ou se o
+ * filho já morreu e o watcher está só aguardando arquivo (`"idle"`). Se o
+ * servidor não usa watcher com processo filho (ex.: `vite`, `node app.js`),
+ * devolve `"none"`.
+ *
+ * @param {Iterable<number>} rootPids
+ * @param {ProcessTable} table
+ * @returns {Map<number, WatcherState>}
+ */
+export function watcherStates(rootPids, table) {
+  const roots = new Set([...rootPids].filter((p) => Number.isInteger(p) && p > 0));
+  /** @type {Map<number, WatcherState>} */
+  const out = new Map([...roots].map((r) => [r, "none"]));
+  if (roots.size === 0 || table.size === 0) return out;
+
+  /** @type {Map<number, Set<number>>} */
+  const membersByRoot = new Map([...roots].map((r) => [r, new Set()]));
+  /** @type {Map<number, number[]>} */
+  const childrenOf = new Map();
+
+  for (const [pid, info] of table) {
+    const owner = ancestry(pid, table).find((p) => roots.has(p));
+    if (owner === undefined) continue;
+    membersByRoot.get(owner).add(pid);
+    if (pid !== owner) {
+      const list = childrenOf.get(info.ppid) ?? [];
+      list.push(pid);
+      childrenOf.set(info.ppid, list);
+    }
+  }
+
+  const descendantsOf = (startPid) => {
+    const desc = [];
+    const queue = [...(childrenOf.get(startPid) ?? [])];
+    const seen = new Set([startPid]);
+    while (queue.length) {
+      const pid = queue.shift();
+      if (seen.has(pid)) continue;
+      seen.add(pid);
+      desc.push(pid);
+      const kids = childrenOf.get(pid);
+      if (kids) queue.push(...kids);
+    }
+    return desc;
+  };
+
+  for (const [root, members] of membersByRoot) {
+    const watchers = [...members].filter((pid) =>
+      isWatcherCommand(table.get(pid)?.command ?? ""),
+    );
+    if (watchers.length === 0) continue;
+    const watcherSet = new Set(watchers);
+    // Se um watcher envolver outro, avalia o mais interno (o que supervisiona o app).
+    const leafWatchers = watchers.filter(
+      (w) => !descendantsOf(w).some((d) => watcherSet.has(d)),
+    );
+    const hasActiveChild = leafWatchers.some((w) =>
+      descendantsOf(w).some((d) => !isAuxiliaryCommand(table.get(d)?.command ?? "")),
+    );
+    out.set(root, hasActiveChild ? "active" : "idle");
+  }
+
+  return out;
+}
+
 /**
  * Host para exibir: endereço não especificado (0.0.0.0, ::, *) ou loopback
  * vira `localhost`; outro IP aparece como é (IPv6 entre colchetes).
@@ -189,17 +402,28 @@ const WINDOWS_PROCESS_TABLE = Buffer.from(
 ).toString("base64");
 
 /**
+ * @typedef {{
+ *   ports: HostPort[],
+ *   watcher?: WatcherState,
+ * }} ServerProbeEntry
+ */
+
+/**
  * Consulta de portas para vários servidores de uma vez. Guarda em cache, para
  * cada pid em LISTEN, a cadeia de ancestrais e se ele liga o inspector (nada
  * disso muda enquanto ele vive), e quais portas são inspector: em regime normal custa só o `netstat`/`lsof`; a tabela de
- * processos só é lida quando aparece um pid em LISTEN ainda desconhecido.
+ * processos só é lida quando aparece um pid em LISTEN ainda desconhecido (ou
+ * quando `scan(pids, { inspectTree: true })` precisa checar se um watcher sem
+ * porta aberta ainda tem processo filho da aplicação rodando).
  *
  * @param {{
  *   run?: (file: string, args: string[]) => Promise<string>,
  *   platform?: NodeJS.Platform,
  *   isInspector?: (host: string, port: number) => Promise<boolean>,
  * }} [deps]
- * @returns {(rootPids: number[]) => Promise<Map<number, HostPort[]>>}
+ * @returns {((rootPids: number[]) => Promise<Map<number, HostPort[]>>) & {
+ *   scan: (rootPids: number[], opts?: { inspectTree?: boolean }) => Promise<Map<number, ServerProbeEntry>>,
+ * }}
  */
 export function createPortProbe(deps = {}) {
   const run = deps.run ?? runCommand;
@@ -228,10 +452,15 @@ export function createPortProbe(deps = {}) {
         : await run("ps", ["-A", "-o", "pid=,ppid=,args="]),
     );
 
-  return async (rootPids) => {
+  /**
+   * @param {number[]} rootPids
+   * @param {{ inspectTree?: boolean }} [opts]
+   * @returns {Promise<Map<number, ServerProbeEntry>>}
+   */
+  const scan = async (rootPids, { inspectTree = false } = {}) => {
     const roots = new Set(rootPids.filter((p) => Number.isInteger(p) && p > 0));
-    /** @type {Map<number, HostPort[]>} */
-    const result = new Map([...roots].map((r) => [r, []]));
+    /** @type {Map<number, ServerProbeEntry>} */
+    const result = new Map([...roots].map((r) => [r, { ports: [] }]));
     if (roots.size === 0) return result;
 
     const open = await listeners();
@@ -239,9 +468,11 @@ export function createPortProbe(deps = {}) {
     for (const pid of known.keys()) if (!alive.has(pid)) known.delete(pid);
     for (const key of inspectors.keys()) if (!alive.has(Number(key.split(":")[0]))) inspectors.delete(key);
 
+    /** @type {ProcessTable | null} */
+    let table = null;
     const unknown = [...alive].filter((pid) => !known.has(pid));
     if (unknown.length) {
-      const table = await processTable();
+      table = await processTable();
       for (const pid of unknown) {
         known.set(pid, {
           chain: ancestry(pid, table),
@@ -271,8 +502,25 @@ export function createPortProbe(deps = {}) {
         }
         hosts.push(hp);
       }
-      result.set(root, hosts);
+      result.get(root).ports = hosts;
+    }
+
+    if (inspectTree && !table && [...result.values()].some((e) => e.ports.length === 0)) {
+      table = await processTable();
+    }
+    if (table) {
+      for (const [root, state] of watcherStates(roots, table)) {
+        const entry = result.get(root);
+        if (entry) entry.watcher = state;
+      }
     }
     return result;
   };
+
+  const probe = async (rootPids) => {
+    const detailed = await scan(rootPids);
+    return new Map([...detailed].map(([root, entry]) => [root, entry.ports]));
+  };
+  probe.scan = scan;
+  return probe;
 }

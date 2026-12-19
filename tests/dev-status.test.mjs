@@ -9,8 +9,10 @@ import {
   collectRepoInfo,
   currentBranch,
   dependencyState,
+  extractLogError,
   formatDuration,
   formatStatusLines,
+  isLogRestart,
   markDependenciesInstalled,
 } from "../scripts/lib/dev-status.mjs";
 
@@ -236,6 +238,122 @@ describe("formatStatusLines", () => {
       "   1. core  parado às 10:40 · instalando… · oculto pelo focus",
       "      git indisponível",
     ]);
+  });
+
+  it("usa watcherIdle (SO) para acusar erro e o log só para detalhar (sem falso positivo)", () => {
+    const snapshot = {
+      addable: [],
+      repos: [
+        {
+          ...base,
+          name: "indiky-server",
+          status: "running",
+          pid: 13464,
+          startedAt: now - 3 * 60_000,
+          hosts: [],
+          ready: false,
+          watcherIdle: true,
+          lastError: "Error: listen EADDRNOTAVAIL: address not available 10.10.0.44:5008",
+        },
+        {
+          ...base,
+          name: "silent-crash",
+          status: "running",
+          pid: 15,
+          startedAt: now - 3 * 60_000,
+          hosts: [],
+          ready: false,
+          watcherIdle: true,
+          lastError: null,
+        },
+        {
+          ...base,
+          name: "reloaded",
+          status: "running",
+          pid: 20,
+          startedAt: now - 5 * 60_000,
+          hosts: [],
+          ready: true,
+          watcherIdle: true,
+          lastError: "SyntaxError: Unexpected token '}'",
+        },
+        {
+          ...base,
+          name: "booting-core",
+          status: "running",
+          pid: 25,
+          startedAt: now - 60_000,
+          hosts: [],
+          ready: false,
+          watcherIdle: false,
+          lastError: "Error: optional cache unavailable during boot",
+        },
+        {
+          ...base,
+          name: "healthy",
+          status: "running",
+          pid: 30,
+          hosts: [{ url: "http://localhost:4000", label: null }],
+          ready: true,
+          watcherIdle: false,
+          lastError: "Error: ignore me while port is open",
+        },
+      ],
+    };
+    const infos = new Map(snapshot.repos.map((r) => [r.name, info()]));
+    const lines = formatStatusLines(snapshot, infos, { color: false, now });
+    assert.deepEqual(lines, [
+      "   1. indiky-server  erro pid 13464 há 3 min · aguardando alterações",
+      "      main",
+      "      erro Error: listen EADDRNOTAVAIL: address not available 10.10.0.44:5008",
+      "",
+      "   2. silent-crash   erro pid 15 há 3 min · aguardando alterações",
+      "      main",
+      "",
+      "   3. reloaded       erro pid 20 há 5 min · host fechado",
+      "      main",
+      "      erro SyntaxError: Unexpected token '}'",
+      "",
+      "   4. booting-core   subindo… pid 25 há 1 min",
+      "      main",
+      "",
+      "   5. healthy        rodando pid 30",
+      "      main",
+      "      host http://localhost:4000",
+    ]);
+  });
+});
+
+describe("extractLogError / isLogRestart", () => {
+  it("extrai mensagens de erro de tsnd, exceções do Node/TS e remove ANSI sem pegar stack trace", () => {
+    assert.equal(
+      extractLogError("\x1b[31m[ERROR] 19:24:17 Error: listen EADDRNOTAVAIL: address not available 10.10.0.44:5008\x1b[0m"),
+      "Error: listen EADDRNOTAVAIL: address not available 10.10.0.44:5008",
+    );
+    assert.equal(
+      extractLogError("TypeError: Cannot read properties of undefined (reading 'port')"),
+      "TypeError: Cannot read properties of undefined (reading 'port')",
+    );
+    assert.equal(
+      extractLogError("source/server.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'."),
+      "source/server.ts(10,5): error TS2322: Type 'string' is not assignable to type 'number'.",
+    );
+    assert.equal(extractLogError("    at Server.setupListenHandle [as _listen2] (node:net:1886:21)"), null);
+    assert.equal(extractLogError("Server running on port 3000"), null);
+  });
+
+  it("trunca mensagens muito longas", () => {
+    const long = `[ERROR] 12:00:00 ${"x".repeat(120)}`;
+    const parsed = extractLogError(long);
+    assert.equal(parsed.length, 90);
+    assert.ok(parsed.endsWith("…"));
+  });
+
+  it("reconhece reinício de ts-node-dev, nodemon e node --watch", () => {
+    assert.equal(isLogRestart("\x1b[32m[INFO] 19:25:00 Restarting: source/server.ts has been modified\x1b[0m"), true);
+    assert.equal(isLogRestart("[nodemon] restarting due to changes..."), true);
+    assert.equal(isLogRestart("Restarting 'source/server.ts'"), true);
+    assert.equal(isLogRestart("[INFO] 19:25:00 ts-node-dev ver. 2.0.0"), false);
   });
 });
 
