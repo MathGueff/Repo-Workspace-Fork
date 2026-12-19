@@ -39,14 +39,9 @@ import {
   syncRepos,
 } from "./lib/git.mjs";
 import { resolveRoot } from "./lib/root.mjs";
-import {
-  runDevSupervised,
-  trackDependencyChanges,
-} from "./lib/supervisor.mjs";
-import { markDependenciesInstalled } from "./lib/dev-status.mjs";
+import { runDevSupervised } from "./lib/supervisor.mjs";
 import {
   runCommandsParallel,
-  runYarnInstall,
   runYarnInstallSequential,
 } from "./lib/run.mjs";
 import { resolveSelection } from "./lib/select.mjs";
@@ -291,30 +286,6 @@ function runBranches(parsed, config, root) {
   listBranches({ repos, reposRoot: root });
 }
 
-/**
- * Roda pull/switch/sync e, nos repos em que package.json ou lockfile mudaram,
- * roda o yarn em seguida (igual ao dev). Sai com o código da operação, ou 1
- * se algum yarn falhar.
- * @param {string[]} repos
- * @param {object} config
- * @param {string} root
- * @param {() => { exitCode: number }} op
- */
-function runGitOpAndInstall(repos, config, root, op) {
-  const result = trackDependencyChanges(repos, root, op);
-  const yarnRepos = reposNeedingYarnInstall(result.depsChanged, root);
-  let failed = false;
-  if (yarnRepos.length) {
-    console.error(`\nDependências mudaram em ${yarnRepos.join(", ")}: instalando…`);
-    for (const repo of yarnRepos) {
-      const code = runYarnInstall(repo, config, root, { exitOnFail: false });
-      if (code === 0) markDependenciesInstalled(path.join(root, repo));
-      else failed = true;
-    }
-  }
-  process.exit(result.exitCode || (failed ? 1 : 0));
-}
-
 async function runSwitch(parsed, config, root) {
   const discovered = discoverGitRepos(root, config.ignore);
 
@@ -337,9 +308,12 @@ async function runSwitch(parsed, config, root) {
 
   if (selected === null) return;
 
-  runGitOpAndInstall(selected, config, root, () =>
-    checkoutRepos({ branch: parsed.branch, repos: selected, reposRoot: root }),
-  );
+  const result = checkoutRepos({
+    branch: parsed.branch,
+    repos: selected,
+    reposRoot: root,
+  });
+  process.exit(result.exitCode);
 }
 
 async function runSync(parsed, config, root) {
@@ -364,9 +338,12 @@ async function runSync(parsed, config, root) {
 
   if (selected === null) return;
 
-  runGitOpAndInstall(selected, config, root, () =>
-    syncRepos({ branch: parsed.branch, repos: selected, reposRoot: root }),
-  );
+  const result = syncRepos({
+    branch: parsed.branch,
+    repos: selected,
+    reposRoot: root,
+  });
+  process.exit(result.exitCode);
 }
 
 async function runCreateBranch(parsed, config, root) {
@@ -422,9 +399,11 @@ async function runPull(parsed, config, root) {
 
   if (selected === null) return;
 
-  runGitOpAndInstall(selected, config, root, () =>
-    pullRepos({ repos: selected, reposRoot: root }),
-  );
+  const result = pullRepos({
+    repos: selected,
+    reposRoot: root,
+  });
+  process.exit(result.exitCode);
 }
 
 async function main() {

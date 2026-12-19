@@ -11,15 +11,12 @@ import {
 import { discoverPackageRepos, discoverWorkspaceRepos } from "./config.mjs";
 import { resolveTestCommand } from "./test.mjs";
 import { activateRepos } from "./workspace.mjs";
-import { withPrependedPathSegment } from "./env.mjs";
-import { brokenNativeModules } from "./native.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
 import { createPortProbe, DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
 import {
   collectRepoInfo,
   currentBranch,
-  dependencyState,
   formatStatusLines,
   markDependenciesInstalled,
 } from "./dev-status.mjs";
@@ -843,24 +840,6 @@ export function superviseCommands(descriptors, opts = {}) {
       return { ...d, prefix: paint(37, `[${name}]`) };
     };
 
-    /**
-     * Depois do yarn: roda o install de módulos nativos que ficaram sem
-     * binário (o yarn v1 apaga o build/ do canvas ao recopiar do cache).
-     * Falha aqui só avisa; o yarn em si passou.
-     * @param {{ name: string, cwd: string, env: NodeJS.ProcessEnv, prefix: string }} target
-     */
-    const repairNativeModules = async (target) => {
-      const broken = ops?.nativeRepairs?.(target.name) ?? [];
-      for (const b of broken) {
-        if (shuttingDown) return;
-        act(`${target.name}: ${b.pkg} ficou sem binário nativo, rodando o install dele…`);
-        const env = withPrependedPathSegment(target.env, b.binDir);
-        const code = await runTask({ ...target, cwd: b.cwd, env }, b.command);
-        if (code === 0) ok(`${target.name}: ${b.pkg} reconstruído.`);
-        else warn(`${target.name}: install de ${b.pkg} falhou (código ${code}).`);
-      }
-    };
-
     /** Install de um repo fora do dev: só roda o yarn. @param {string} name */
     const installOutside = async (name) => {
       const command = ops?.installCommand(name) ?? null;
@@ -873,18 +852,12 @@ export function superviseCommands(descriptors, opts = {}) {
       const code = await runTask(target, command);
       if (code !== 0) fail(`${name}: ${command} falhou (código ${code}).`);
       else {
-        await repairNativeModules(target);
         ops?.markInstalled?.(name);
         ok(`${name}: dependências instaladas.`);
       }
     };
 
-    /**
-     * @param {any} proc
-     * @param {{ restartIfCrashed?: boolean }} [opts] depois de um pull que
-     *   quebrou o servidor por falta de dependência, sobe de novo mesmo se caiu.
-     */
-    const install = async (proc, { restartIfCrashed = false } = {}) => {
+    const install = async (proc) => {
       const command = ops?.installCommand(proc.name) ?? null;
       if (!command) {
         warn(`${proc.name}: sem package.json (Deno?), pulando install.`);
@@ -893,7 +866,7 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.busy = true;
       proc.activity = "instalando";
       try {
-        const wasRunning = Boolean(proc.child) || (restartIfCrashed && proc.crashed);
+        const wasRunning = Boolean(proc.child);
         if (wasRunning) {
           act(`parando ${proc.name} para instalar…`);
           await stop(proc);
@@ -908,8 +881,6 @@ export function superviseCommands(descriptors, opts = {}) {
           );
           return;
         }
-        await repairNativeModules(proc);
-        if (shuttingDown) return;
         ops?.markInstalled?.(proc.name);
         ok(`${proc.name}: dependências instaladas.`);
         if (wasRunning) start(proc);
@@ -942,20 +913,11 @@ export function superviseCommands(descriptors, opts = {}) {
     /** Dá um tick para o aviso aparecer antes de uma operação síncrona de git. */
     const yieldToOutput = () => new Promise((r) => setTimeout(r, 0));
 
-    /**
-     * Depois de pull/switch/sync: instala onde package.json/lockfile mudou
-     * (para o servidor, roda o yarn e sobe de novo), como um "install" manual.
-     * @param {string[] | undefined} changed
-     */
-    const installChangedDependencies = async (changed) => {
-      if (!changed?.length || shuttingDown) return;
-      act(`dependências mudaram em ${changed.join(", ")}: instalando…`);
-      for (const name of changed) {
-        if (shuttingDown) break;
-        const proc = byName.get(name);
-        if (proc) await install(proc, { restartIfCrashed: true });
-        else await installOutside(name);
-      }
+    const hintDependencyChanges = (changed) => {
+      if (!changed?.length) return;
+      warn(
+        `dependências mudaram em ${changed.join(", ")}: rode "install ${changed.join(" ")}" (para, instala e sobe de novo).`,
+      );
     };
 
     /**
@@ -1084,7 +1046,7 @@ export function superviseCommands(descriptors, opts = {}) {
             result = ops.createBranch?.(params[0], params[1], matched, log);
           } else if (action === "open") result = ops.open?.(matched, log);
         });
-        await installChangedDependencies(result?.depsChanged);
+        hintDependencyChanges(result?.depsChanged);
       } catch (e) {
         fail(`${action} falhou: ${e instanceof Error ? e.message : String(e)}`);
       } finally {
@@ -1455,7 +1417,6 @@ export function superviseCommands(descriptors, opts = {}) {
  * @typedef {{
  *   installCommand: (repo: string) => string | null,
  *   markInstalled?: (repo: string) => void,
- *   nativeRepairs?: (repo: string) => import("./native.mjs").NativeRepair[],
  *   branches: (repos: string[], log: (line: string) => void) => unknown,
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
@@ -1541,29 +1502,6 @@ export function reposWithDependencyChanges(before, root) {
 }
 
 /**
- * Roda uma operação git (pull, switch, sync) e diz quais repos precisam de
- * install: os em que ela mudou arquivos de dependência e os que já estavam
- * com dependências desatualizadas (o mesmo "deps mudaram" do `ls`, ex.: um
- * pull anterior que ninguém instalou). Usado no dev e fora dele, para os dois
- * instalarem igual.
- *
- * @template {object} T
- * @param {string[]} repos
- * @param {string} root
- * @param {() => T} fn
- * @returns {T & { depsChanged: string[] }}
- */
-export function trackDependencyChanges(repos, root, fn) {
-  const before = new Map(repos.map((n) => [n, headOf(path.join(root, n))]));
-  const result = fn();
-  const changed = new Set(reposWithDependencyChanges(before, root));
-  const depsChanged = repos.filter(
-    (n) => changed.has(n) || dependencyState(path.join(root, n)) === "stale",
-  );
-  return { ...result, depsChanged };
-}
-
-/**
  * Operações de repo que o supervisor expõe: as mesmas funções dos comandos
  * do hub (`yarn install`, `yarn sync`…), com saída no terminal do dev.
  *
@@ -1573,12 +1511,15 @@ export function trackDependencyChanges(repos, root, fn) {
  */
 export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, ignore: [] }) {
   /** @param {string[]} repos @param {() => RepoOpResult} fn */
-  const trackDeps = (repos, fn) => trackDependencyChanges(repos, root, fn);
+  const trackDeps = (repos, fn) => {
+    const before = new Map(repos.map((n) => [n, headOf(path.join(root, n))]));
+    const result = fn();
+    return { ...result, depsChanged: reposWithDependencyChanges(before, root) };
+  };
   return {
     installCommand: (repo) =>
       reposNeedingYarnInstall([repo], root).length > 0 ? "yarn" : null,
     markInstalled: (repo) => markDependenciesInstalled(path.join(root, repo)),
-    nativeRepairs: (repo) => brokenNativeModules(path.join(root, repo)),
     branches: (repos, log) => listBranches({ repos, reposRoot: root, log }),
     pull: (repos, log) =>
       trackDeps(repos, () => pullRepos({ repos, reposRoot: root, log })),
