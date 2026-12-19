@@ -17,23 +17,30 @@ export function buildChoices(candidates, titleFor, preselected) {
 }
 
 /**
+ * Multiselect de repos.
+ *
  * @param {string[]} candidates
  * @param {string} message
  * @param {(name: string) => string} [titleFor]
- * @param {{ preselected?: Set<string>, min?: number }} [opts]
+ * @param {{
+ *   preselected?: Set<string>,
+ *   min?: number,
+ *   stdin?: NodeJS.ReadableStream,
+ *   stdout?: NodeJS.WritableStream,
+ * }} [opts]
  * @param {typeof prompts} [promptFn] injetável só para teste: o multiselect
  *   real precisa de TTY, e é este repasse — min e choices pré-marcados —
  *   que decide se `open` abre marcado e se dá para desmarcar tudo.
- * @returns {Promise<string[]>}
+ * @returns {Promise<string[] | null>} null = cancelado (Esc / Ctrl+C)
  */
-export async function pickRepos(
+export async function promptRepos(
   candidates,
   message,
   titleFor = (name) => name,
   opts = {},
   promptFn = prompts,
 ) {
-  const { preselected = new Set(), min = 1 } = opts;
+  const { preselected = new Set(), min = 1, stdin, stdout } = opts;
 
   const response = await promptFn({
     type: "multiselect",
@@ -43,59 +50,36 @@ export async function pickRepos(
     hint: "- Barra de espaço alterna. Enter confirma.",
     instructions: false,
     min,
+    ...(stdin ? { stdin } : {}),
+    ...(stdout ? { stdout } : {}),
   });
 
-  if (response.repos === undefined) {
+  return response.repos ?? null;
+}
+
+/**
+ * {@link promptRepos} que encerra o processo se cancelado (comandos do hub).
+ *
+ * @param {string[]} candidates
+ * @param {string} message
+ * @param {(name: string) => string} [titleFor]
+ * @param {{ preselected?: Set<string>, min?: number }} [opts]
+ * @param {typeof prompts} [promptFn]
+ * @returns {Promise<string[]>}
+ */
+export async function pickRepos(
+  candidates,
+  message,
+  titleFor = (name) => name,
+  opts = {},
+  promptFn = prompts,
+) {
+  const repos = await promptRepos(candidates, message, titleFor, opts, promptFn);
+  if (repos === null) {
     console.error("Cancelado.");
     process.exit(0);
   }
-  return response.repos;
-}
-
-/**
- * Espera o Ctrl+C interruptivo “assentar” e recoloca o stdin em modo linha,
- * para o mesmo sinal não cancelar o próximo `prompts`.
- *
- * @param {number} [ms]
- * @returns {Promise<void>}
- */
-export async function settleAfterInterrupt(ms = 150) {
-  await new Promise((resolve) => setTimeout(resolve, ms));
-  if (!process.stdin.isTTY) return;
-  process.stdin.resume();
-  try {
-    if (typeof process.stdin.setRawMode === "function") {
-      process.stdin.setRawMode(false);
-    }
-  } catch {
-    /* ignore — stdin pode não suportar raw mode */
-  }
-}
-
-/**
- * Pergunta se o usuário quer reescolher repos após Ctrl+C no dev paralelo.
- * Cancel / Ctrl+C no prompt → false (equivalente a Não).
- *
- * @param {string} message
- * @param {typeof prompts} [promptFn]
- * @param {{ settleMs?: number, settleFn?: (ms: number) => Promise<void> }} [opts]
- * @returns {Promise<boolean>}
- */
-export async function confirmReselect(message, promptFn = prompts, opts = {}) {
-  const { settleMs = 0, settleFn = settleAfterInterrupt } = opts;
-  if (settleMs > 0) {
-    await settleFn(settleMs);
-  }
-  const response = await promptFn({
-    type: "confirm",
-    name: "again",
-    message,
-    initial: true,
-  });
-  if (response.again === undefined) {
-    return false;
-  }
-  return Boolean(response.again);
+  return repos;
 }
 
 /**
