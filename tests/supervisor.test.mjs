@@ -424,6 +424,7 @@ describe("superviseCommands: operações de repo", () => {
       [descriptor("alpha"), descriptor("beta")],
       ops,
     );
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
     await waitFor(() => pidsOf(out.read(), "beta").length === 1);
 
     input.write("pull\n");
@@ -866,6 +867,7 @@ describe("superviseCommands: remove", () => {
       null,
       catalog,
     );
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
     await waitFor(() => pidsOf(out.read(), "beta").length === 1);
     const [alpha] = pidsOf(out.read(), "alpha");
     const [beta] = pidsOf(out.read(), "beta");
