@@ -44,7 +44,6 @@ const MTIME_SLACK_MS = 2000;
  *   hosts?: Array<{ url: string, label: string | null }>,
  *   ready?: boolean,
  *   watcherIdle?: boolean,
- *   lastError?: string | null,
  * }} RepoSnapshot
  * @typedef {{ repos: RepoSnapshot[], addable: string[] }} StatusSnapshot
  * @typedef {"ok" | "stale" | "missing" | "unknown" | "n/a"} DepsState
@@ -206,49 +205,6 @@ export function formatDuration(ms) {
   return `${Math.floor(min / 60)} h ${String(min % 60).padStart(2, "0")} min`;
 }
 
-/** Remove sequências ANSI SGR (cores) antes de analisar texto de log. */
-const ANSI_SGR = /\x1b\[[0-9;]*m/g;
-
-/** Limite de caracteres exibido no `ls` para a mensagem de erro. */
-const MAX_ERROR_LEN = 90;
-
-/**
- * Extrai uma mensagem curta de erro de uma linha de log para enriquecer o `ls`
- * quando o SO confirma que a aplicação caiu ou ficou sem processo filho. Não
- * define sozinha se o servidor está com erro (evitando falso positivo em logs
- * normais da aplicação enquanto o processo segue vivo).
- *
- * @param {string} line
- * @returns {string | null}
- */
-export function extractLogError(line) {
-  const clean = line.replace(ANSI_SGR, "").trim();
-  if (!clean) return null;
-  const tsnd = /^\[ERROR\]\s+\d{2}:\d{2}:\d{2}\s+(.+)$/.exec(clean);
-  const uncaught = /^(?:[A-Z][A-Za-z0-9_]*Error|ERR_[A-Z0-9_]+):\s+.+$/.exec(clean);
-  const tsDiag = /^.+?\berror\s+TS\d+:\s+.+$/.exec(clean);
-  const generic = /^error:\s+.+$/i.exec(clean);
-  const message = (tsnd?.[1] ?? uncaught?.[0] ?? tsDiag?.[0] ?? generic?.[0])?.trim() ?? null;
-  if (!message) return null;
-  return message.length > MAX_ERROR_LEN ? `${message.slice(0, MAX_ERROR_LEN - 1)}…` : message;
-}
-
-/**
- * Detecta reinício automático de watchers conhecidos (`ts-node-dev`,
- * `nodemon`, `node --watch`) para limpar o erro da execução anterior.
- *
- * @param {string} line
- * @returns {boolean}
- */
-export function isLogRestart(line) {
-  const clean = line.replace(ANSI_SGR, "").trim();
-  return (
-    /^\[INFO\]\s+\d{2}:\d{2}:\d{2}\s+Restarting:/.test(clean) ||
-    /^\[nodemon\]\s+restarting\b/i.test(clean) ||
-    /^Restarting\s+'/.test(clean)
-  );
-}
-
 /** @param {number} ms */
 const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
 
@@ -345,14 +301,9 @@ export function formatStatusLines(
       detail.push(paint(33, `⚠ subiu em ${r.branchAtStart}: rs ${r.name}`));
     }
     lines.push(`${indent}${detail.join(sep)}`);
-    const showErrorDetail =
-      Boolean(r.lastError) &&
-      (watcherCrashed || hostClosed || (r.status === "stopped" && Boolean(r.lastExit?.crashed)));
     if (r.status === "running" && r.hosts?.length) {
       const hosts = r.hosts.map((h) => (h.label ? `${h.label} ` : "") + paint(4, h.url));
       lines.push(`${indent}${gray("host")} ${hosts.join(sep)}`);
-    } else if (showErrorDetail) {
-      lines.push(`${indent}${gray("erro")} ${paint(31, r.lastError)}`);
     }
   });
 

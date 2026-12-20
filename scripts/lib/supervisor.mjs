@@ -17,9 +17,7 @@ import { createPortProbe, DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
 import {
   collectRepoInfo,
   currentBranch,
-  extractLogError,
   formatStatusLines,
-  isLogRestart,
   markDependenciesInstalled,
 } from "./dev-status.mjs";
 import {
@@ -413,8 +411,6 @@ export function superviseCommands(descriptors, opts = {}) {
       watcherIdle: false,
       /** Já viu o processo filho do watcher vivo desde o último start. */
       hadWatcherChild: false,
-      /** Última mensagem de erro extraída do log para enriquecer o `ls`. */
-      lastError: /** @type {string | null} */ (null),
       restartAfterStop: false,
       stopRequested: false,
       busy: false,
@@ -512,7 +508,6 @@ export function superviseCommands(descriptors, opts = {}) {
         hosts: p.hosts.map(({ url, label }) => ({ url, label })),
         ready: p.ready,
         watcherIdle: p.watcherIdle,
-        lastError: p.lastError,
       })),
       addable: addable(),
     });
@@ -621,21 +616,18 @@ export function superviseCommands(descriptors, opts = {}) {
         }));
       if (proc.hosts.length) {
         proc.watcherIdle = false;
-        proc.lastError = null;
         if (!proc.ready) {
           proc.ready = true;
           const list = proc.hosts.map((h) => (h.label ? `${h.label} ${h.url}` : h.url));
           ok(`${proc.name} no ar em ${list.join(", ")}.`);
         }
       } else if (watcher === "active") {
-        if (proc.watcherIdle) proc.lastError = null;
         proc.hadWatcherChild = true;
         proc.watcherIdle = false;
       } else if (watcher === "idle") {
         const gracePassed =
           proc.hadWatcherChild ||
           proc.ready ||
-          Boolean(proc.lastError) ||
           Date.now() - proc.startedAt >= watcherGraceMs;
         if (gracePassed) proc.watcherIdle = true;
       } else if (watcher === "none") {
@@ -723,7 +715,6 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.lastPorts = null;
       proc.watcherIdle = false;
       proc.hadWatcherChild = false;
-      proc.lastError = null;
       try {
         proc.branchAtStart = branchOf(proc.cwd);
       } catch {
@@ -742,14 +733,6 @@ export function superviseCommands(descriptors, opts = {}) {
 
       const emit = (line) => {
         printServer(proc, `${proc.prefix} ${line}`);
-        if (isLogRestart(line)) {
-          proc.lastError = null;
-          proc.watcherIdle = false;
-          proc.bootDone = false;
-        } else {
-          const err = extractLogError(line);
-          if (err) proc.lastError = err;
-        }
         // O log não é lido para achar host: só avisa que vale olhar as portas.
         requestHostScan(proc);
       };

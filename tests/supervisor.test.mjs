@@ -840,47 +840,34 @@ describe("superviseCommands: detecção de host", () => {
       await done;
     }
   });
-  it("ls cruza estado do watcher no SO com o log: sem falso positivo enquanto filho vive e erro quando morre", async () => {
+  it("ls reflete o estado do watcher no SO: subindo com filho vivo, erro sem filho e rodando ao abrir porta", async () => {
     const input = new PassThrough();
     const out = captureOutput();
-    const errLine = "[ERROR] 19:24:17 Error: listen EADDRNOTAVAIL: address not available 10.10.0.44:5008";
-    const desc = {
-      name: "indiky",
-      command: `"${process.execPath}" -e "console.error('${errLine}'); setInterval(() => {}, 1000)"`,
-      cwd: here,
-      env: process.env,
-    };
     /** @type {"active" | "idle"} */
     let watcher = "active";
     let ports = [];
     const probeServers = {
       scan: async (pids) => new Map(pids.map((pid) => [pid, { ports, watcher }])),
     };
-    const done = superviseCommands([desc], options(input, out, { probeServers }));
+    const done = superviseCommands([descriptor("indiky")], options(input, out, { probeServers }));
     try {
-      await waitFor(() => out.read().includes("EADDRNOTAVAIL"));
+      await waitFor(() => pidsOf(out.read(), "indiky").length === 1);
 
-      // 1) Mesmo com [ERROR] no log, se o filho do watcher segue vivo no SO, continua "subindo…".
+      // 1) Filho do watcher vivo sem porta aberta → "subindo…".
       input.write("ls\n");
       await waitFor(() => /indiky\s+subindo… pid \d+/.test(out.read()));
-      assert.doesNotMatch(
-        out.read().slice(out.read().lastIndexOf("── Status dos Servidores")),
-        /indiky\s+erro/,
-      );
 
-      // 2) Quando o filho morre e o watcher fica ocioso no SO, o ls acusa erro + mensagem do log.
+      // 2) Filho morreu e watcher ficou ocioso no SO → "erro … · aguardando alterações".
       watcher = "idle";
       const beforeCrashLs = out.read().length;
       input.write("ls\n");
-      await waitFor(() => {
-        const recent = out.read().slice(beforeCrashLs);
-        return (
-          /indiky\s+erro pid \d+ há \d+ s · aguardando alterações/.test(recent) &&
-          /erro Error: listen EADDRNOTAVAIL: address not available 10\.10\.0\.44:5008/.test(recent)
-        );
-      });
+      await waitFor(() =>
+        /indiky\s+erro pid \d+ há \d+ s · aguardando alterações/.test(
+          out.read().slice(beforeCrashLs),
+        ),
+      );
 
-      // 3) Ao recuperar (filho novo + porta aberta), volta para "rodando" e limpa o erro.
+      // 3) Ao recuperar (filho novo + porta aberta) → "rodando" + host.
       watcher = "active";
       ports = [{ host: "localhost", port: 5008 }];
       const beforeRecoverLs = out.read().length;
@@ -889,8 +876,7 @@ describe("superviseCommands: detecção de host", () => {
         const recent = out.read().slice(beforeRecoverLs);
         return (
           /indiky\s+rodando pid \d+/.test(recent) &&
-          /host http:\/\/localhost:5008/.test(recent) &&
-          !/EADDRNOTAVAIL/.test(recent)
+          /host http:\/\/localhost:5008/.test(recent)
         );
       });
     } finally {
