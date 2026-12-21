@@ -42,9 +42,9 @@ function superviseCommands(descriptors, options = {}) {
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Sem consultar o SO de verdade: nenhum teste abre porta.
 const noPorts = async () => new Map();
-/** Consulta fake: toda raiz consultada responde essas portas. */
-const portsFor = (...ports) => async (pids) =>
-  new Map(pids.map((pid) => [pid, ports.map((port) => ({ host: "localhost", port }))]));
+/** Consulta fake: toda raiz consultada responde com porta de aplicação aberta. */
+const listeningProbe = async (pids) =>
+  new Map(pids.map((pid) => [pid, { listening: true, watcher: "none" }]));
 const fixture = path.join(here, "fixtures", "fake-dev-server.mjs");
 
 describe("parseControlCommand", () => {
@@ -246,7 +246,7 @@ describe("superviseCommands", () => {
       exitWhenAllStopped: false,
       color: false,
       handleProcessSignals: false,
-      probeServers: portsFor(5000),
+      probeServers: listeningProbe,
     });
 
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
@@ -259,7 +259,6 @@ describe("superviseCommands", () => {
     await waitFor(() => !isAlive(alpha1));
     assert.equal(isAlive(beta), true, "beta deveria seguir rodando");
 
-    await waitFor(() => /beta no ar/.test(out.read()));
     input.write("ls\n");
     await waitFor(() => /Status dos Servidores[\s\S]*alpha\s+parado/.test(out.read()));
     assert.match(out.read(), /beta\s+rodando/);
@@ -752,18 +751,17 @@ describe("superviseCommands: ls", () => {
         deps: "stale",
       }),
       branchOf: () => "main",
-      probeServers: portsFor(5000),
+      probeServers: listeningProbe,
     });
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
-    await waitFor(() => /alpha no ar/.test(out.read()));
     input.write("ls\n");
     await waitFor(() => /⚠ subiu em main/.test(out.read()));
     input.write("q\n");
     await done;
     const text = out.read();
-    assert.match(text, /alpha no ar em http:\/\/localhost:5000\./);
+    assert.doesNotMatch(text, /no ar em http:\/\//);
+    assert.doesNotMatch(text, /\nhost /);
     assert.match(text, /alpha\s+rodando pid \d+ há \d+ s/);
-    assert.match(text, /\n\s+host http:\/\/localhost:5000\n/);
     assert.match(
       text,
       /feat\/x ↓3 ↑1 · ● 2 alterados · ⚠ deps mudaram: rode install alpha · ⚠ subiu em main: rs alpha/,
@@ -771,7 +769,7 @@ describe("superviseCommands: ls", () => {
   });
 });
 
-describe("superviseCommands: detecção de host", () => {
+describe("superviseCommands: sondagem sob demanda no ls", () => {
   const options = (input, out, extra) => ({
     input,
     output: out.stream,
@@ -779,106 +777,99 @@ describe("superviseCommands: detecção de host", () => {
     exitWhenAllStopped: false,
     color: false,
     handleProcessSignals: false,
-    hostTimings: { throttleMs: 10, idleMs: 20, bootWindowMs: 60_000 },
+    bootWindowMs: 60_000,
+    watcherGraceMs: 20,
     ...extra,
   });
 
-  it("junta servidores numa consulta, aplica rótulo/ignore e para quando estabiliza", async () => {
+  it("não sonda em background durante logs; consulta todos os servidores juntos só no ls", async () => {
     const input = new PassThrough();
     const out = captureOutput();
     const calls = [];
-    const probe = portsFor(3000, 3011, 4000);
-    const alpha = {
-      ...descriptor("alpha", "tick"),
-      hostConfig: { labels: { 3000: "app" }, ignore: [3011] },
-    };
     const done = superviseCommands(
-      [alpha, descriptor("beta", "tick")],
+      [descriptor("alpha", "tick"), descriptor("beta", "tick")],
       options(input, out, {
         probeServers: async (pids) => {
           calls.push(pids.length);
-          return probe(pids);
+          return listeningProbe(pids);
         },
       }),
     );
     try {
-      await waitFor(() => /alpha no ar em app http:\/\/localhost:3000, http:\/\/localhost:4000\./.test(out.read()));
-      await waitFor(() =>
-        /beta no ar em http:\/\/localhost:3000, http:\/\/localhost:3011, http:\/\/localhost:4000\./.test(out.read()),
-      );
-      // Os dois seguem logando a cada 40 ms, mas as portas repetiram: sem consulta nova.
-      await new Promise((r) => setTimeout(r, 150));
-      const settled = calls.length;
-      await new Promise((r) => setTimeout(r, 250));
-      assert.equal(calls.length, settled, "não consulta mais depois de estabilizar");
+      await waitFor(() => /tick alpha 3/.test(out.read()) && /tick beta 3/.test(out.read()));
+      assert.equal(calls.length, 0, "nenhuma consulta ao SO em background durante logs");
+
       input.write("ls\n");
-      await waitFor(() => /host app http:\/\/localhost:3000 · http:\/\/localhost:4000\n/.test(out.read()));
-      assert.equal(calls.length, settled + 1, "o ls consulta na hora");
-      assert.equal(calls.at(-1), 2, "uma consulta só para os dois servidores");
+      await waitFor(() => /alpha\s+rodando pid \d+/.test(out.read()));
+      assert.match(out.read(), /beta\s+rodando pid \d+/);
+      assert.deepEqual(calls, [2], "uma única consulta sob demanda para os dois servidores");
     } finally {
       input.write("q\n");
       await done;
     }
   });
 
-  it("ls mostra host fechado quando a porta some com o processo vivo", async () => {
+  it("ls acusa erro com porta fechada quando uma porta antes aberta fecha com o processo vivo", async () => {
     const input = new PassThrough();
     const out = captureOutput();
     let open = true;
-    const probe = portsFor(5000);
     const done = superviseCommands(
       [descriptor("alpha")],
-      options(input, out, { probeServers: async (pids) => (open ? probe(pids) : new Map()) }),
+      options(input, out, {
+        probeServers: async (pids) =>
+          open ? listeningProbe(pids) : new Map(pids.map((pid) => [pid, { listening: false, watcher: "none" }])),
+      }),
     );
     try {
-      await waitFor(() => /alpha no ar em http:\/\/localhost:5000\./.test(out.read()));
-      open = false;
+      await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
       input.write("ls\n");
-      await waitFor(() => /alpha\s+rodando pid \d+ há \d+ s · host fechado/.test(out.read()));
+      await waitFor(() => /alpha\s+rodando pid \d+/.test(out.read()));
+
+      open = false;
+      const beforeSecondLs = out.read().length;
+      input.write("ls\n");
+      await waitFor(() =>
+        /alpha\s+erro pid \d+ há \d+ s · porta fechada/.test(out.read().slice(beforeSecondLs)),
+      );
     } finally {
       input.write("q\n");
       await done;
     }
   });
+
   it("ls reflete o estado do watcher no SO: subindo com filho vivo, erro sem filho e rodando ao abrir porta", async () => {
     const input = new PassThrough();
     const out = captureOutput();
     /** @type {"active" | "idle"} */
     let watcher = "active";
-    let ports = [];
-    const probeServers = {
-      scan: async (pids) => new Map(pids.map((pid) => [pid, { ports, watcher }])),
-    };
-    const done = superviseCommands([descriptor("indiky")], options(input, out, { probeServers }));
+    let listening = false;
+    const probeServers = async (pids) =>
+      new Map(pids.map((pid) => [pid, { listening, watcher }]));
+    const done = superviseCommands([descriptor("service")], options(input, out, { probeServers }));
     try {
-      await waitFor(() => pidsOf(out.read(), "indiky").length === 1);
+      await waitFor(() => pidsOf(out.read(), "service").length === 1);
 
       // 1) Filho do watcher vivo sem porta aberta → "subindo…".
       input.write("ls\n");
-      await waitFor(() => /indiky\s+subindo… pid \d+/.test(out.read()));
+      await waitFor(() => /service\s+subindo… pid \d+/.test(out.read()));
 
       // 2) Filho morreu e watcher ficou ocioso no SO → "erro … · aguardando alterações".
       watcher = "idle";
       const beforeCrashLs = out.read().length;
       input.write("ls\n");
       await waitFor(() =>
-        /indiky\s+erro pid \d+ há \d+ s · aguardando alterações/.test(
+        /service\s+erro pid \d+ há \d+ s · aguardando alterações/.test(
           out.read().slice(beforeCrashLs),
         ),
       );
 
-      // 3) Ao recuperar (filho novo + porta aberta) → "rodando" + host.
+      // 3) Ao recuperar (filho novo + porta aberta) → "rodando" sem linha de host.
       watcher = "active";
-      ports = [{ host: "localhost", port: 5008 }];
+      listening = true;
       const beforeRecoverLs = out.read().length;
       input.write("ls\n");
-      await waitFor(() => {
-        const recent = out.read().slice(beforeRecoverLs);
-        return (
-          /indiky\s+rodando pid \d+/.test(recent) &&
-          /host http:\/\/localhost:5008/.test(recent)
-        );
-      });
+      await waitFor(() => /service\s+rodando pid \d+/.test(out.read().slice(beforeRecoverLs)));
+      assert.doesNotMatch(out.read().slice(beforeRecoverLs), /host http:\/\//);
     } finally {
       input.write("q\n");
       await done;

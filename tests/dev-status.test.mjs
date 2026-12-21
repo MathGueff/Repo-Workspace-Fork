@@ -139,7 +139,7 @@ describe("formatStatusLines", () => {
     ]);
   });
 
-  it("subindo até anunciar o host; host só com o servidor rodando", () => {
+  it("subindo até abrir porta ou passar janela de boot; porta fechada acusa erro sem exibir hosts", () => {
     const snapshot = {
       addable: [],
       repos: [
@@ -148,21 +148,18 @@ describe("formatStatusLines", () => {
           name: "web",
           status: "running",
           pid: 1,
-          hosts: [
-            { url: "http://localhost:3000", label: "app" },
-            { url: "http://localhost:3015", label: null },
-          ],
-          ready: true,
+          listening: true,
+          hadPort: true,
         },
-        { ...base, name: "api", status: "stopped", hosts: [{ url: "http://localhost:3000", label: null }] },
+        { ...base, name: "api", status: "stopped", listening: false },
         {
           ...base,
           name: "srv",
           status: "running",
           pid: 2,
           startedAt: now - 30_000,
-          hosts: [],
-          ready: false,
+          listening: false,
+          hadPort: false,
         },
         {
           ...base,
@@ -170,16 +167,16 @@ describe("formatStatusLines", () => {
           status: "running",
           pid: 3,
           startedAt: now - 10 * 60_000,
-          hosts: [],
-          ready: false,
+          listening: false,
+          hadPort: false,
         },
         {
           ...base,
           name: "tsnd",
           status: "running",
           pid: 4,
-          hosts: [],
-          ready: true,
+          listening: false,
+          hadPort: true,
         },
       ],
     };
@@ -194,7 +191,6 @@ describe("formatStatusLines", () => {
     assert.deepEqual(lines, [
       "   1. web   rodando pid 1",
       "      main",
-      "      host app http://localhost:3000 · http://localhost:3015",
       "",
       "   2. api   parado",
       "      main",
@@ -202,19 +198,19 @@ describe("formatStatusLines", () => {
       "   3. srv   subindo… pid 2 há 30 s",
       "      main",
       "",
-      "   4. old   rodando pid 3 há 10 min · host não detectado",
+      "   4. old   rodando pid 3 há 10 min",
       "      main",
       "",
-      "   5. tsnd  rodando pid 4 · host fechado",
+      "   5. tsnd  erro pid 4 · porta fechada",
       "      main",
     ]);
-    // A janela de boot vem da config.
+    // A janela de boot pode ser sobrescrita via opção.
     const short = formatStatusLines(
       { addable: [], repos: [snapshot.repos[2]] },
       infos,
       { color: false, now, bootWindowMs: 10_000 },
     );
-    assert.equal(short[0], "   1. srv  rodando pid 2 há 30 s · host não detectado");
+    assert.equal(short[0], "   1. srv  rodando pid 2 há 30 s");
   });
 
   it("parada pedida, atividade e oculto pelo focus", () => {
@@ -238,18 +234,18 @@ describe("formatStatusLines", () => {
     ]);
   });
 
-  it("acusa erro pelo estado do watcher no SO (watcherIdle) sem depender de log", () => {
+  it("acusa erro pelo estado do watcher no SO (watcherIdle) sem depender de log nem exibir hosts", () => {
     const snapshot = {
       addable: [],
       repos: [
         {
           ...base,
-          name: "indiky-server",
+          name: "api-server",
           status: "running",
           pid: 13464,
           startedAt: now - 3 * 60_000,
-          hosts: [],
-          ready: false,
+          listening: false,
+          hadPort: false,
           watcherIdle: true,
         },
         {
@@ -258,8 +254,8 @@ describe("formatStatusLines", () => {
           status: "running",
           pid: 20,
           startedAt: now - 5 * 60_000,
-          hosts: [],
-          ready: true,
+          listening: false,
+          hadPort: true,
           watcherIdle: true,
         },
         {
@@ -268,8 +264,8 @@ describe("formatStatusLines", () => {
           status: "running",
           pid: 25,
           startedAt: now - 60_000,
-          hosts: [],
-          ready: false,
+          listening: false,
+          hadPort: false,
           watcherIdle: false,
         },
         {
@@ -277,8 +273,8 @@ describe("formatStatusLines", () => {
           name: "healthy",
           status: "running",
           pid: 30,
-          hosts: [{ url: "http://localhost:4000", label: null }],
-          ready: true,
+          listening: true,
+          hadPort: true,
           watcherIdle: false,
         },
       ],
@@ -286,18 +282,17 @@ describe("formatStatusLines", () => {
     const infos = new Map(snapshot.repos.map((r) => [r.name, info()]));
     const lines = formatStatusLines(snapshot, infos, { color: false, now });
     assert.deepEqual(lines, [
-      "   1. indiky-server  erro pid 13464 há 3 min · aguardando alterações",
+      "   1. api-server    erro pid 13464 há 3 min · aguardando alterações",
       "      main",
       "",
-      "   2. reloaded       erro pid 20 há 5 min · host fechado",
+      "   2. reloaded      erro pid 20 há 5 min · porta fechada",
       "      main",
       "",
-      "   3. booting-core   subindo… pid 25 há 1 min",
+      "   3. booting-core  subindo… pid 25 há 1 min",
       "      main",
       "",
-      "   4. healthy        rodando pid 30",
+      "   4. healthy       rodando pid 30",
       "      main",
-      "      host http://localhost:4000",
     ]);
   });
 });

@@ -1,21 +1,13 @@
 import { execFile } from "node:child_process";
-import http from "node:http";
 
 /**
- * Tempos da detecção de host; o `repos.config.json` sobrescreve em `hostDetection`.
- * - throttleMs: intervalo mínimo entre duas consultas ao SO.
- * - idleMs: sem log novo por esse tempo, consulta uma última vez.
- * - bootWindowMs: depois disso, log deixa de disparar consulta e o servidor
- *   sem porta vira "host não detectado".
+ * Janela máxima em que um servidor recém-iniciado sem porta aberta ainda
+ * aparece como "subindo…" no `ls`; depois disso passa a contar como "rodando"
+ * (ex.: workers/consumers que não abrem porta TCP).
  */
-export const DEFAULT_HOST_DETECTION = Object.freeze({
-  throttleMs: 1000,
-  idleMs: 2000,
-  bootWindowMs: 3 * 60_000,
-});
+export const BOOT_WINDOW_MS = 3 * 60_000;
 
 /** @typedef {{ pid: number, address: string, port: number }} Listener */
-/** @typedef {{ host: string, port: number }} HostPort */
 
 /** "host:porta" do SO, com IPv6 entre colchetes. @returns {{ address: string, port: number } | null} */
 function splitAddress(text) {
@@ -98,17 +90,6 @@ export function ancestry(pid, table) {
   return chain;
 }
 
-/**
- * A linha de comando liga o inspector do Node (`--inspect`, `--inspect-brk`,
- * `--inspect-wait`, com ou sem `=host:porta`)? Só esses processos recebem a
- * checagem por HTTP; os outros nunca têm requisição feita nas portas deles.
- *
- * @param {string} command
- */
-export function enablesInspector(command) {
-  return /(?:^|\s)--inspect(?:-brk|-wait)?(?:[=\s]|$)/.test(command);
-}
-
 const SHELL_EXES = new Set(["cmd", "sh", "bash", "zsh", "dash", "ksh", "powershell", "pwsh"]);
 
 /** Flags da CLI do Node que consomem o próximo argumento antes do script de entrada. */
@@ -142,6 +123,58 @@ export function tokenizeCommand(command) {
   const matches = String(command).match(/(?:[^\s"']+|"[^"]*"|'[^']*')+/g);
   if (!matches) return [];
   return matches.map((token) => token.replace(/["']/g, ""));
+}
+
+/**
+ * Extrai a porta numérica de um valor `[host:]porta` (inclusive IPv6 `[::1]:9229`).
+ *
+ * @param {string | undefined} raw
+ * @returns {number | null}
+ */
+function parseHostOrPortValue(raw) {
+  if (!raw) return null;
+  const m = /^(?:(?:\[[^\]]+\]|[^:]+):)?(\d+)$/.exec(raw.trim());
+  if (!m) return null;
+  const port = Number(m[1]);
+  return Number.isInteger(port) && port >= 0 && port <= 65535 ? port : null;
+}
+
+/**
+ * Porta do debugger `--inspect` configurada na linha de comando do processo
+ * (`9229` por padrão quando `--inspect`/`--inspect-brk`/`--inspect-wait` está
+ * ativo sem porta explícita), ou `null` quando o inspector não foi ligado.
+ * Não faz nenhuma requisição de rede nas portas da aplicação.
+ *
+ * @param {string} command
+ * @returns {number | null}
+ */
+export function inspectorPort(command) {
+  const tokens = tokenizeCommand(command);
+  let enabled = false;
+  let port = 9229;
+
+  for (let i = 0; i < tokens.length; i += 1) {
+    const tok = tokens[i];
+    if (tok === "--") break;
+    const inspectMatch = /^--inspect(?:-brk|-wait)?(?:=(.+))?$/.exec(tok);
+    if (inspectMatch) {
+      enabled = true;
+      if (inspectMatch[1] !== undefined) {
+        const parsed = parseHostOrPortValue(inspectMatch[1]);
+        if (parsed !== null) port = parsed;
+      }
+      continue;
+    }
+    const portMatch = /^--inspect-port(?:=(.+))?$/.exec(tok);
+    if (portMatch) {
+      const value = portMatch[1] ?? tokens[i + 1];
+      if (portMatch[1] === undefined) i += 1;
+      const parsed = parseHostOrPortValue(value);
+      if (parsed !== null) port = parsed;
+    }
+  }
+
+  return enabled && port > 0 ? port : null;
 }
 
 /** @param {string} token */
@@ -322,69 +355,6 @@ export function watcherStates(rootPids, table) {
   return out;
 }
 
-/**
- * Host para exibir: endereço não especificado (0.0.0.0, ::, *) ou loopback
- * vira `localhost`; outro IP aparece como é (IPv6 entre colchetes).
- *
- * @param {string} address
- */
-export function displayHost(address) {
-  const a = address.toLowerCase();
-  if (a === "*" || a === "0.0.0.0" || a === "::" || a === "::1" || a === "localhost") {
-    return "localhost";
-  }
-  if (/^127\./.test(a) || /^::ffff:127\./.test(a)) return "localhost";
-  return a.includes(":") ? `[${a}]` : a;
-}
-
-/**
- * Uma entrada por porta, em ordem crescente; se a porta está em mais de um
- * endereço e algum é local, fica `localhost`.
- *
- * @param {Array<{ address: string, port: number }>} listeners
- * @returns {HostPort[]}
- */
-export function hostPorts(listeners) {
-  const byPort = new Map();
-  for (const { address, port } of listeners) {
-    const host = displayHost(address);
-    if (!byPort.has(port) || host === "localhost") byPort.set(port, host);
-  }
-  return [...byPort.entries()].sort(([a], [b]) => a - b).map(([port, host]) => ({ host, port }));
-}
-
-/**
- * A porta responde como endpoint do DevTools (`--inspect` do Node)? Pergunta
- * `/json/version` e procura `Protocol-Version`, a assinatura do protocolo.
- *
- * @param {string} host
- * @param {number} port
- * @param {number} [timeoutMs]
- * @returns {Promise<boolean>}
- */
-export function isDevtoolsEndpoint(host, port, timeoutMs = 500) {
-  const target = host === "localhost" ? "127.0.0.1" : host.replace(/^\[|\]$/g, "");
-  return new Promise((resolve) => {
-    const req = http.get({ host: target, port, path: "/json/version", timeout: timeoutMs }, (res) => {
-      let body = "";
-      res.setEncoding("utf8");
-      res.on("data", (c) => {
-        body += c;
-        if (body.length > 4096) req.destroy();
-      });
-      res.on("end", () => {
-        try {
-          resolve(Boolean(JSON.parse(body)["Protocol-Version"]));
-        } catch {
-          resolve(false);
-        }
-      });
-    });
-    req.on("timeout", () => req.destroy());
-    req.on("error", () => resolve(false));
-  });
-}
-
 /** @returns {Promise<string>} stdout, ou "" se o comando falhar. */
 const runCommand = (file, args) =>
   new Promise((resolve) => {
@@ -403,37 +373,27 @@ const WINDOWS_PROCESS_TABLE = Buffer.from(
 
 /**
  * @typedef {{
- *   ports: HostPort[],
- *   watcher?: WatcherState,
+ *   listening: boolean,
+ *   watcher: WatcherState,
  * }} ServerProbeEntry
  */
 
 /**
- * Consulta de portas para vários servidores de uma vez. Guarda em cache, para
- * cada pid em LISTEN, a cadeia de ancestrais e se ele liga o inspector (nada
- * disso muda enquanto ele vive), e quais portas são inspector: em regime normal custa só o `netstat`/`lsof`; a tabela de
- * processos só é lida quando aparece um pid em LISTEN ainda desconhecido (ou
- * quando `scan(pids, { inspectTree: true })` precisa checar se um watcher sem
- * porta aberta ainda tem processo filho da aplicação rodando).
+ * Consulta sob demanda (acionada pelo `ls`) do estado real dos servidores no SO:
+ * lê em paralelo os sockets TCP em LISTEN e a tabela de processos para saber se
+ * cada `rootPid` já abriu alguma porta de aplicação (ignorando a porta do
+ * `--inspect` extraída da linha de comando, sem requisições HTTP) e se há um
+ * watcher aguardando alterações com o processo filho morto (`watcher: "idle"`).
  *
  * @param {{
  *   run?: (file: string, args: string[]) => Promise<string>,
  *   platform?: NodeJS.Platform,
- *   isInspector?: (host: string, port: number) => Promise<boolean>,
  * }} [deps]
- * @returns {((rootPids: number[]) => Promise<Map<number, HostPort[]>>) & {
- *   scan: (rootPids: number[], opts?: { inspectTree?: boolean }) => Promise<Map<number, ServerProbeEntry>>,
- * }}
+ * @returns {(rootPids: number[]) => Promise<Map<number, ServerProbeEntry>>}
  */
 export function createPortProbe(deps = {}) {
   const run = deps.run ?? runCommand;
   const platform = deps.platform ?? process.platform;
-  const isInspector = deps.isInspector ?? isDevtoolsEndpoint;
-  /** pid em LISTEN → ele e seus ancestrais, e se foi iniciado com `--inspect`. */
-  /** @type {Map<number, { chain: number[], inspect: boolean }>} */
-  const known = new Map();
-  /** "pid:porta" → é inspector. */
-  const inspectors = new Map();
 
   const listeners = async () =>
     platform === "win32"
@@ -452,75 +412,26 @@ export function createPortProbe(deps = {}) {
         : await run("ps", ["-A", "-o", "pid=,ppid=,args="]),
     );
 
-  /**
-   * @param {number[]} rootPids
-   * @param {{ inspectTree?: boolean }} [opts]
-   * @returns {Promise<Map<number, ServerProbeEntry>>}
-   */
-  const scan = async (rootPids, { inspectTree = false } = {}) => {
+  return async (rootPids) => {
     const roots = new Set(rootPids.filter((p) => Number.isInteger(p) && p > 0));
     /** @type {Map<number, ServerProbeEntry>} */
-    const result = new Map([...roots].map((r) => [r, { ports: [] }]));
+    const result = new Map([...roots].map((r) => [r, { listening: false, watcher: "none" }]));
     if (roots.size === 0) return result;
 
-    const open = await listeners();
-    const alive = new Set(open.map((l) => l.pid));
-    for (const pid of known.keys()) if (!alive.has(pid)) known.delete(pid);
-    for (const key of inspectors.keys()) if (!alive.has(Number(key.split(":")[0]))) inspectors.delete(key);
-
-    /** @type {ProcessTable | null} */
-    let table = null;
-    const unknown = [...alive].filter((pid) => !known.has(pid));
-    if (unknown.length) {
-      table = await processTable();
-      for (const pid of unknown) {
-        known.set(pid, {
-          chain: ancestry(pid, table),
-          inspect: enablesInspector(table.get(pid)?.command ?? ""),
-        });
-      }
+    const [open, table] = await Promise.all([listeners(), processTable()]);
+    for (const [root, state] of watcherStates(roots, table)) {
+      const entry = result.get(root);
+      if (entry) entry.watcher = state;
     }
 
-    const mine = new Map();
     for (const l of open) {
-      const owner = known.get(l.pid)?.chain.find((pid) => roots.has(pid));
+      const owner = ancestry(l.pid, table).find((pid) => roots.has(pid));
       if (owner === undefined) continue;
-      const list = mine.get(owner) ?? [];
-      list.push(l);
-      mine.set(owner, list);
+      const debugPort = inspectorPort(table.get(l.pid)?.command ?? "");
+      if (debugPort !== null && l.port === debugPort) continue;
+      result.get(owner).listening = true;
     }
 
-    for (const [root, list] of mine) {
-      const hosts = [];
-      for (const hp of hostPorts(list)) {
-        const pid = list.find((l) => l.port === hp.port).pid;
-        // Só pergunta a quem foi iniciado com --inspect: o app comum não recebe requisição.
-        if (known.get(pid)?.inspect) {
-          const key = `${pid}:${hp.port}`;
-          if (!inspectors.has(key)) inspectors.set(key, await isInspector(hp.host, hp.port));
-          if (inspectors.get(key)) continue;
-        }
-        hosts.push(hp);
-      }
-      result.get(root).ports = hosts;
-    }
-
-    if (inspectTree && !table && [...result.values()].some((e) => e.ports.length === 0)) {
-      table = await processTable();
-    }
-    if (table) {
-      for (const [root, state] of watcherStates(roots, table)) {
-        const entry = result.get(root);
-        if (entry) entry.watcher = state;
-      }
-    }
     return result;
   };
-
-  const probe = async (rootPids) => {
-    const detailed = await scan(rootPids);
-    return new Map([...detailed].map(([root, entry]) => [root, entry.ports]));
-  };
-  probe.scan = scan;
-  return probe;
 }

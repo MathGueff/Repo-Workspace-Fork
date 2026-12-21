@@ -2,7 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { runGit } from "./git.mjs";
-import { DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
+import { BOOT_WINDOW_MS } from "./listening-ports.mjs";
 
 /**
  * Status do `ls` do supervisor do `yarn dev`: junta o retrato dos processos
@@ -41,8 +41,8 @@ const MTIME_SLACK_MS = 2000;
  *   branchAtStart: string | null,
  *   activity: string | null,
  *   hidden: boolean,
- *   hosts?: Array<{ url: string, label: string | null }>,
- *   ready?: boolean,
+ *   listening?: boolean,
+ *   hadPort?: boolean,
  *   watcherIdle?: boolean,
  * }} RepoSnapshot
  * @typedef {{ repos: RepoSnapshot[], addable: string[] }} StatusSnapshot
@@ -209,11 +209,10 @@ export function formatDuration(ms) {
 const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
 
 /**
- * Linhas do status: por repo, uma linha de processo, outra de git/deps e,
- * se o servidor tem porta aberta, uma com os hosts locais.
+ * Linhas do status: por repo, uma linha de processo e outra de git/deps.
  *
- * `bootWindowMs`: quanto tempo um servidor sem host aparece como "subindo";
- * depois vira "rodando · host não detectado" (há servidores sem porta).
+ * `bootWindowMs`: quanto tempo um servidor sem porta aberta aparece como
+ * "subindo…"; depois conta como "rodando" (há servidores/workers sem porta).
  *
  * @param {StatusSnapshot} snapshot
  * @param {Map<string, RepoInfo | null>} infos
@@ -223,7 +222,7 @@ const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
 export function formatStatusLines(
   snapshot,
   infos,
-  { color = true, now = Date.now(), bootWindowMs = DEFAULT_HOST_DETECTION.bootWindowMs } = {},
+  { color = true, now = Date.now(), bootWindowMs = BOOT_WINDOW_MS } = {},
 ) {
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
   const gray = (t) => paint(90, t);
@@ -237,21 +236,21 @@ export function formatStatusLines(
     const num = `${String(i + 1).padStart(2)}. `;
     /** @type {string[]} */
     const parts = [];
-    const noHosts = !r.hosts?.length;
-    const watcherCrashed = r.status === "running" && Boolean(r.watcherIdle) && noHosts;
-    const hostClosed = r.status === "running" && Boolean(r.ready) && noHosts;
+    const isListening = Boolean(r.listening);
+    const watcherCrashed = r.status === "running" && Boolean(r.watcherIdle) && !isListening;
+    const portClosed = r.status === "running" && Boolean(r.hadPort) && !isListening;
     if (r.status === "running") {
       const duration = gray(` pid ${r.pid}${r.startedAt ? ` há ${formatDuration(now - r.startedAt)}` : ""}`);
       if (watcherCrashed) {
         parts.push(paint("1;31", "erro") + duration);
-        parts.push(hostClosed ? paint(33, "host fechado") : gray("aguardando alterações"));
+        parts.push(portClosed ? paint(33, "porta fechada") : gray("aguardando alterações"));
+      } else if (portClosed) {
+        parts.push(paint("1;31", "erro") + duration);
+        parts.push(paint(33, "porta fechada"));
       } else {
-        const waiting = r.ready === false;
+        const waiting = r.listening === false && !r.hadPort;
         const booting = waiting && r.startedAt !== null && now - r.startedAt < bootWindowMs;
         parts.push((booting ? paint(33, "subindo…") : paint(32, "rodando")) + duration);
-        if (waiting && !booting) parts.push(gray("host não detectado"));
-        // Já teve porta e agora não tem: o app caiu, mas o processo segue vivo.
-        if (hostClosed) parts.push(paint(33, "host fechado"));
       }
     } else if (r.status === "stopping") {
       parts.push(paint(33, "parando…"));
@@ -301,10 +300,6 @@ export function formatStatusLines(
       detail.push(paint(33, `⚠ subiu em ${r.branchAtStart}: rs ${r.name}`));
     }
     lines.push(`${indent}${detail.join(sep)}`);
-    if (r.status === "running" && r.hosts?.length) {
-      const hosts = r.hosts.map((h) => (h.label ? `${h.label} ` : "") + paint(4, h.url));
-      lines.push(`${indent}${gray("host")} ${hosts.join(sep)}`);
-    }
   });
 
   if (snapshot.addable.length) {

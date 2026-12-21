@@ -69,7 +69,7 @@ export function runYarnInstallSequential(
 
 /**
  * @param {Array<{ repo: string, command: string }>} entries
- * @param {{ nodeVersionByRepo: Record<string, string>, hostsByRepo?: Record<string, import("./config.mjs").HostConfig> }} config
+ * @param {{ nodeVersionByRepo: Record<string, string> }} config
  * @param {string} [root]
  * @param {NodeJS.ProcessEnv} [baseEnv]
  * @param {NodeJS.ProcessEnv} [extraEnv]
@@ -77,8 +77,7 @@ export function runYarnInstallSequential(
  *   command: string,
  *   name: string,
  *   cwd: string,
- *   env: NodeJS.ProcessEnv,
- *   hostConfig: import("./config.mjs").HostConfig | null
+ *   env: NodeJS.ProcessEnv
  * }>}
  */
 export function buildParallelCommands(
@@ -97,7 +96,6 @@ export function buildParallelCommands(
       name: repo,
       cwd,
       env,
-      hostConfig: config.hostsByRepo?.[repo] ?? null,
     };
   });
 }

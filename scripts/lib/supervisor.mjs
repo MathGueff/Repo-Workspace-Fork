@@ -13,7 +13,7 @@ import { resolveTestCommand } from "./test.mjs";
 import { activateRepos } from "./workspace.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
-import { createPortProbe, DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
+import { BOOT_WINDOW_MS, createPortProbe } from "./listening-ports.mjs";
 import {
   collectRepoInfo,
   currentBranch,
@@ -40,6 +40,8 @@ import {
 const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
 /** Linhas guardadas enquanto o menu de repos está aberto. */
 const HELD_LINES = 500;
+/** Folga inicial antes de considerar um watcher sem filho como erro no `ls`. */
+const WATCHER_BOOT_GRACE_MS = 2000;
 
 const COMMAND_ALIASES = {
   start: "start",
@@ -366,9 +368,10 @@ export function superviseCommands(descriptors, opts = {}) {
         : null;
   const repoInfo = opts.repoInfo ?? collectRepoInfo;
   const branchOf = opts.branchOf ?? currentBranch;
-  /** Portas em LISTEN de vários servidores numa consulta só (injetável nos testes). */
+  /** Estado de portas/watchers no SO consultado sob demanda pelo `ls`. */
   const probeServers = opts.probeServers ?? createPortProbe();
-  const hostTimings = { ...DEFAULT_HOST_DETECTION, ...opts.hostTimings };
+  const bootWindowMs = opts.bootWindowMs ?? BOOT_WINDOW_MS;
+  const watcherGraceMs = opts.watcherGraceMs ?? WATCHER_BOOT_GRACE_MS;
 
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
 
@@ -399,14 +402,10 @@ export function superviseCommands(descriptors, opts = {}) {
       branchAtStart: /** @type {string | null} */ (null),
       /** O que roda no repo agora (ex.: "instalando", "pull"). */
       activity: /** @type {string | null} */ (null),
-      /** Portas abertas agora (última consulta ao SO), já com rótulo e sem as ignoradas. */
-      hosts: /** @type {Array<{ url: string, label: string | null, port: number }>} */ ([]),
-      /** Já teve host desde o último start (terminou de subir). */
-      ready: false,
-      /** Saiu do boot: o log deixa de disparar consulta. */
-      bootDone: false,
-      /** Portas da consulta anterior, para saber quando estabilizou. */
-      lastPorts: /** @type {string | null} */ (null),
+      /** Tinha porta de aplicação aberta na última consulta do `ls`. */
+      listening: false,
+      /** Já teve porta de aplicação aberta desde o último start. */
+      hadPort: false,
       /** Watcher vivo sem processo filho da aplicação (SO). */
       watcherIdle: false,
       /** Já viu o processo filho do watcher vivo desde o último start. */
@@ -505,8 +504,8 @@ export function superviseCommands(descriptors, opts = {}) {
         branchAtStart: p.branchAtStart,
         activity: p.activity,
         hidden: !isVisible(p),
-        hosts: p.hosts.map(({ url, label }) => ({ url, label })),
-        ready: p.ready,
+        listening: p.listening,
+        hadPort: p.hadPort,
         watcherIdle: p.watcherIdle,
       })),
       addable: addable(),
@@ -585,117 +584,46 @@ export function superviseCommands(descriptors, opts = {}) {
       wasHidden.filter((p) => isVisible(p)).forEach(replayHidden);
     };
 
-    /**
-     * Detecção de host: uma consulta ao SO por vez para o hub todo, juntando os
-     * servidores que pediram. Durante o boot, cada linha de log pede consulta
-     * (no máximo uma a cada `throttleMs`, mais uma final `idleMs` depois do
-     * último log); o servidor sai do boot quando as portas repetem em duas
-     * consultas seguidas ou passa `bootWindowMs`. O `ls` consulta na hora.
-     */
-    const hostScan = {
-      /** @type {Set<any>} */ wanted: new Set(),
-      /** @type {Promise<void>} */ chain: Promise.resolve(),
-      lastAt: 0,
-      /** @type {NodeJS.Timeout | null} */ timer: null,
-      /** @type {NodeJS.Timeout | null} */ idleTimer: null,
-    };
-
-    const watcherGraceMs = opts.hostTimings?.watcherGraceMs ?? hostTimings.idleMs;
-
     const applyProbe = (proc, entry) => {
-      const ports = Array.isArray(entry) ? entry : (entry?.ports ?? []);
-      const watcher = Array.isArray(entry) ? undefined : entry?.watcher;
-      const cfg = proc.hostConfig ?? {};
-      const ignore = new Set((cfg.ignore ?? []).map(Number));
-      proc.hosts = ports
-        .filter((hp) => !ignore.has(hp.port))
-        .map((hp) => ({
-          url: `http://${hp.host}:${hp.port}`,
-          label: cfg.labels?.[hp.port] ?? null,
-          port: hp.port,
-        }));
-      if (proc.hosts.length) {
+      const listening = typeof entry === "boolean" ? entry : Boolean(entry?.listening);
+      const watcher = typeof entry === "object" && entry !== null ? entry.watcher : undefined;
+      proc.listening = listening;
+      if (listening) {
+        proc.hadPort = true;
         proc.watcherIdle = false;
-        if (!proc.ready) {
-          proc.ready = true;
-          const list = proc.hosts.map((h) => (h.label ? `${h.label} ${h.url}` : h.url));
-          ok(`${proc.name} no ar em ${list.join(", ")}.`);
-        }
-      } else if (watcher === "active") {
+        return;
+      }
+      if (watcher === "active") {
         proc.hadWatcherChild = true;
         proc.watcherIdle = false;
       } else if (watcher === "idle") {
         const gracePassed =
           proc.hadWatcherChild ||
-          proc.ready ||
-          Date.now() - proc.startedAt >= watcherGraceMs;
-        if (gracePassed) proc.watcherIdle = true;
-      } else if (watcher === "none") {
+          proc.hadPort ||
+          (proc.startedAt !== null && Date.now() - proc.startedAt >= watcherGraceMs);
+        proc.watcherIdle = gracePassed;
+      } else {
         proc.watcherIdle = false;
       }
-      if (!proc.bootDone) {
-        const key = proc.hosts.map((h) => h.port).join(",");
-        const stable = key !== "" && key === proc.lastPorts;
-        if (stable || Date.now() - proc.startedAt > hostTimings.bootWindowMs) proc.bootDone = true;
-        proc.lastPorts = key;
+    };
+
+    /** Consulta sob demanda o estado dos servidores ativos no SO (usada no `ls`). */
+    const refreshServerStates = async () => {
+      const targets = procs
+        .filter((p) => p.child)
+        .map((p) => ({ proc: p, child: p.child }));
+      if (targets.length === 0) return;
+      let result = new Map();
+      try {
+        result = await probeServers(targets.map((t) => t.child.pid));
+      } catch {
+        result = new Map();
       }
-    };
-
-    /** Consulta já os servidores dados (rodando), em fila com as outras. */
-    const scanHosts = (list, { inspectTree = false } = {}) => {
-      const run = async () => {
-        const targets = list
-          .filter((p) => p.child)
-          .map((p) => ({ proc: p, child: p.child }));
-        if (targets.length === 0) return;
-        hostScan.lastAt = Date.now();
-        let result = new Map();
-        try {
-          const pids = targets.map((t) => t.child.pid);
-          result =
-            typeof probeServers.scan === "function"
-              ? await probeServers.scan(pids, { inspectTree })
-              : await probeServers(pids, { inspectTree });
-        } catch {
-          result = new Map();
+      for (const { proc, child } of targets) {
+        if (proc.child === child) {
+          applyProbe(proc, result.get(child.pid) ?? { listening: false, watcher: "none" });
         }
-        for (const { proc, child } of targets) {
-          if (proc.child === child) applyProbe(proc, result.get(child.pid) ?? []);
-        }
-      };
-      hostScan.chain = hostScan.chain.then(run, run);
-      return hostScan.chain;
-    };
-
-    const scheduleHostScan = () => {
-      if (hostScan.timer) return;
-      const wait = Math.max(0, hostScan.lastAt + hostTimings.throttleMs - Date.now());
-      hostScan.timer = setTimeout(() => {
-        hostScan.timer = null;
-        const list = [...hostScan.wanted];
-        hostScan.wanted.clear();
-        scanHosts(list).then(() => {
-          if (hostScan.wanted.size) scheduleHostScan();
-        });
-      }, wait);
-      hostScan.timer.unref?.();
-    };
-
-    const requestHostScan = (proc) => {
-      if (proc.bootDone || !proc.child) return;
-      if (Date.now() - proc.startedAt > hostTimings.bootWindowMs) {
-        proc.bootDone = true;
-        return;
       }
-      hostScan.wanted.add(proc);
-      scheduleHostScan();
-      // Depois do último log ainda pode abrir porta (ou o filho do watcher ter morrido): consulta final.
-      if (hostScan.idleTimer) clearTimeout(hostScan.idleTimer);
-      hostScan.idleTimer = setTimeout(() => {
-        hostScan.idleTimer = null;
-        scanHosts(procs.filter((p) => p.child && !p.bootDone), { inspectTree: true });
-      }, hostTimings.idleMs);
-      hostScan.idleTimer.unref?.();
     };
 
     const start = (proc) => {
@@ -709,10 +637,8 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.crashed = false;
       proc.starts += 1;
       proc.startedAt = Date.now();
-      proc.hosts = [];
-      proc.ready = false;
-      proc.bootDone = false;
-      proc.lastPorts = null;
+      proc.listening = false;
+      proc.hadPort = false;
       proc.watcherIdle = false;
       proc.hadWatcherChild = false;
       try {
@@ -733,8 +659,6 @@ export function superviseCommands(descriptors, opts = {}) {
 
       const emit = (line) => {
         printServer(proc, `${proc.prefix} ${line}`);
-        // O log não é lido para achar host: só avisa que vale olhar as portas.
-        requestHostScan(proc);
       };
       const out = createLineSplitter(emit);
       const err = createLineSplitter(emit);
@@ -744,8 +668,7 @@ export function superviseCommands(descriptors, opts = {}) {
         fail(`${proc.name}: falha ao iniciar (${e.message}).`);
       });
       child.on("close", (code, signal) => {
-        proc.bootDone = true;
-        proc.hosts = [];
+        proc.listening = false;
         out.flush();
         err.flush();
         proc.child = null;
@@ -1173,7 +1096,7 @@ export function superviseCommands(descriptors, opts = {}) {
       formatStatusLines(snap, infos, {
         color,
         now: Date.now(),
-        bootWindowMs: hostTimings.bootWindowMs,
+        bootWindowMs,
       }).forEach((l) => print(l));
     };
 
@@ -1218,8 +1141,8 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         }
         case "status":
-          // Portas e árvore de watchers consultadas na hora: mostra o estado real do SO.
-          scanHosts(procs.filter((p) => p.child), { inspectTree: true }).then(
+          // Portas e árvore de watchers consultadas sob demanda na hora do `ls`.
+          refreshServerStates().then(
             () => block("Status dos Servidores", printStatus),
             () => block("Status dos Servidores", printStatus),
           );
@@ -1552,7 +1475,6 @@ export function runDevSupervised(entries, config, root = ROOT, opts = {}) {
   return superviseCommands(descriptors, {
     ops: buildRepoOps(root, config),
     catalog: buildDevCatalog(config, root),
-    hostTimings: config.hostDetection,
     ...opts,
   });
 }
