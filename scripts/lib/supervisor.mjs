@@ -20,9 +20,11 @@ import {
 } from "./dev-status.mjs";
 import {
   checkoutRepos,
+  createBranchRepos,
   discoverGitRepos,
   pullRepos,
   runGit,
+  syncRepos,
 } from "./git.mjs";
 
 /**
@@ -30,7 +32,7 @@ import {
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
  * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `filter`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
- * do hub (`install`, `pull`, `switch`) sem sair dele, nos repos
+ * do hub (`install`, `pull`, `switch`, `sync`, `create-branch`) sem sair dele, nos repos
  * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
  * `{ interrupted: true }`; `quit` (`q`) encerra direto com `{ interrupted: false }`.
  */
@@ -77,18 +79,26 @@ const COMMAND_ALIASES = {
   switch: "switch",
   checkout: "switch",
   co: "switch",
+  sync: "sync",
+  sy: "sync",
+  "create-branch": "create-branch",
+  cb: "create-branch",
 };
 
 const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
 
 /** Operações que não podem rodar duas ao mesmo tempo. */
-const REPO_OPS = new Set(["install", "pull", "switch"]);
+const REPO_OPS = new Set(["install", "pull", "switch", "sync", "create-branch"]);
 
-/** Quantos argumentos vêm antes dos repos (ex.: branch). */
-const LEADING_ARGS = { switch: ["<branch>"] };
+/** Quantos argumentos vêm antes dos repos (ex.: branch, nova + origem). */
+const LEADING_ARGS = {
+  switch: ["<branch>"],
+  sync: ["<branch>"],
+  "create-branch": ["<nova>", "<origem>"],
+};
 
 /** Operações de repo que exigem repo explícito (as outras usam os do dev). */
-const NEEDS_TARGETS = new Set(["install", "switch"]);
+const NEEDS_TARGETS = new Set(["install", "switch", "sync", "create-branch"]);
 
 /**
  * Título do menu de repos de cada operação.
@@ -101,6 +111,10 @@ function repoOpMessage(action, params) {
       return "Repos para instalar dependências";
     case "switch":
       return `Repos para trocar para ${params[0]}`;
+    case "sync":
+      return `Repos para sincronizar com ${params[0]}`;
+    case "create-branch":
+      return `Repos para criar ${params[0]} a partir de ${params[1]}`;
     default:
       return `Repos para ${action}`;
   }
@@ -1144,6 +1158,10 @@ export function superviseCommands(descriptors, opts = {}) {
         block(opRunning, () => {
           if (action === "pull") result = ops.pull(matched, log);
           else if (action === "switch") result = ops.checkout(params[0], matched, log);
+          else if (action === "sync") result = ops.sync(params[0], matched, log);
+          else if (action === "create-branch") {
+            result = ops.createBranch?.(params[0], params[1], matched, log);
+          }
         });
         hintDependencyChanges(result?.depsChanged);
       } catch (e) {
@@ -1524,6 +1542,8 @@ export function superviseCommands(descriptors, opts = {}) {
  *   markInstalled?: (repo: string) => void,
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
+ *   sync: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
+ *   createBranch?: (newBranch: string, source: string, repos: string[], log: (line: string) => void) => RepoOpResult,
  *   taskTarget?: (repo: string) => { name: string, cwd: string, env: NodeJS.ProcessEnv } | null,
  *   gitRepos?: () => string[],
  *   packageRepos?: () => string[],
@@ -1626,6 +1646,10 @@ export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, igno
       trackDeps(repos, () =>
         checkoutRepos({ branch, repos, reposRoot: root, log }),
       ),
+    sync: (branch, repos, log) =>
+      trackDeps(repos, () => syncRepos({ branch, repos, reposRoot: root, log })),
+    createBranch: (newBranch, sourceBranch, repos, log) =>
+      createBranchRepos({ newBranch, sourceBranch, repos, reposRoot: root, log }),
     taskTarget: (repo) => {
       const [d] = buildParallelCommands([{ repo, command: "" }], config, root);
       return d ? { name: repo, cwd: d.cwd, env: d.env } : null;

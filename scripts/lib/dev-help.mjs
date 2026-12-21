@@ -32,6 +32,8 @@ const HELP_ROWS = [
   ["install", "i", "<repo...>", "para o servidor, instala e sobe de novo"],
   ["pull", "pl", "[repo...]", "fetch + pull --ff-only na branch atual"],
   ["switch", "checkout, co", "<branch> <repo...>", "troca de branch"],
+  ["sync", "sy", "<branch> <repo...>", "fetch + troca de branch + pull"],
+  ["create-branch", "cb", "<nova> <origem> <repo...>", "cria a branch a partir de origin/<origem>"],
   "Ajuda",
   ["help", "h, ?", "[-i]", "abre esta ajuda numa janela (-i mostra no terminal)"],
 ];
