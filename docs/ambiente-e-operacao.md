@@ -45,7 +45,7 @@ Se você clonou este repositório só como **modelo**, copie esses arquivos para
 
 1. Organize seus repositórios como subpastas diretas da raiz do hub.
 2. Na **raiz do hub**, instale as dependências do próprio hub com `yarn`. Na primeira vez, use um terminal **interativo** para o fluxo de `install` nos sub-repositórios.
-3. Opcional: edite `repos.config.json` para ignorar pastas ou fixar a versão do Node por pasta.
+3. Opcional: copie `repos.config.example.json` para `repos.config.json` (que não é versionado) e edite para ignorar pastas ou fixar a versão do Node por pasta.
 4. No dia a dia: `yarn install`, `yarn dev`, `yarn test`, `yarn setup`, `yarn switch <branch>` ou `yarn pull`.
 
 ---
@@ -74,7 +74,7 @@ Equivalentes: `yarn repos:install`, `yarn repos:dev`, `yarn repos:test`, `yarn r
 
 O valor `"subFolders"` é escolhido de propósito no lugar de `true`. Os dois fazem a extensão ler `git.scanRepositories`, mas `true` liga junto o caminho `openEditors`, que registra de volta qualquer repositório cujo arquivo você abrir — desfazendo a remoção que você acabou de gravar. Com `"subFolders"`, um repositório fora da lista continua fora, mesmo com arquivos dele abertos no editor.
 
-A lista é **substituída** a cada `yarn open`: o Source Control mostra exatamente a última seleção. O multiselect abre com os repositórios ativos já marcados, então adicionar um é marcar mais um e confirmar. Repositórios adicionados aparecem na hora, porque o marker dispara o watcher da extensão Git na janela já aberta; os removidos só somem do painel depois de recarregar a janela (`Developer: Reload Window`), porque a extensão Git não desregistra repositórios em tempo de execução — ela só relê `git.scanRepositories` na abertura seguinte. Desmarcar tudo e confirmar grava a lista vazia e apaga os markers, mas o painel só esvazia de fato após o reload; `yarn run open -- --reset` faz o mesmo sem abrir o menu, para uso não interativo.
+A lista é **substituída** a cada `yarn open`: o Source Control mostra exatamente a última seleção. A única exceção é a entrada `"."` (o repositório raiz do workspace), que o tool sempre mantém na lista: com `repositoryScanMaxDepth: 0` só o que está na lista é registrado, e sem ela o próprio workspace sumiria do painel. O multiselect abre com os repositórios ativos já marcados, então adicionar um é marcar mais um e confirmar. Repositórios adicionados aparecem na hora, porque o marker dispara o watcher da extensão Git na janela já aberta; os removidos só somem do painel depois de recarregar a janela (`Developer: Reload Window`), porque a extensão Git não desregistra repositórios em tempo de execução — ela só relê `git.scanRepositories` na abertura seguinte. Desmarcar tudo e confirmar grava só o `"."` e apaga os markers, mas o painel só esvazia de fato após o reload; `yarn run open -- --reset` faz o mesmo sem abrir o menu, para uso não interativo.
 
 O marker é um arquivo desconhecido na raiz do `.git`: o git o ignora e ele não aparece em `git status`. Ele sobrevive ao fim do comando de propósito — apagar na mesma execução faz o watcher do editor coalescer o par create/delete e nada é registrado. A limpeza acontece no `yarn open` seguinte, para os repositórios que saíram da seleção.
 
@@ -121,22 +121,22 @@ Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar
 | `ls` | `status`, `ps` | Mostra estado do processo (`subindo…`, `rodando`, `erro`, `caiu`), Git e dependências |
 | `add <repo...>` | `a` | Sobe repositórios do workspace que ficaram fora da seleção inicial |
 | `remove <repo...>` | `rm` | Para e retira repositórios da sessão atual (`add` permite subir de novo) |
-| `focus <repo...> \| all` | `f` | Filtra os logs visíveis (guarda linhas recentes dos ocultos para reexibir ao voltar) |
+| `focus <repo...> \| all` | `f` | Mostra os logs apenas dos servidores selecionados (guarda linhas recentes dos ocultos para reexibir ao voltar) |
+| `filter <texto> \| off` | `fl`, `grep` | Filtra novos logs (`/regex/` opcional; `off` limpa) |
+| `clear` | `cl` | Limpa o terminal sem parar os servidores |
 | `install <repo...>` | `i` | Para o servidor (se estiver no `dev`), roda `yarn` e sobe novamente |
 | `pull [repo...]` | `pl` | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
 | `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
+| `sync <branch> <repo...>` | `sy` | `fetch` + troca de branch + `pull --ff-only` |
+| `create-branch <nova> <origem> <repo...>` | `cb` | Cria a branch a partir de `origin/<origem>` |
 | `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |
 | `quit` | `q`, `.`, `exit` | Para todos os servidores e encerra o `yarn dev` imediatamente |
 
+> `branches` continua disponível apenas via CLI (`yarn branches`).
+
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 
-Quando a seleção foi pelo menu (não `--all` / `REPOS_SKIP_PROMPT` / nomes na CLI), o primeiro Ctrl+C enquanto os servidores `dev` rodam **não** encerra a sessão de imediato: o CLI pergunta se você quer escolher repositórios de novo com a **seleção ativa atual marcada** — preservando repositórios incluídos ou removidos com `add` e `remove` durante a sessão (há uma pausa curta para o mesmo Ctrl+C não cancelar o confirm).
-
-- **Sim** → reabre o multiselect com os repositórios ativos pré-marcados; dá para incluir ou tirar um repo e subir só o `dev` de novo.
-- **Não** (ou Ctrl+C nesse confirm) → imprime `Encerrado.` e sai com código 0.
-- **Saída direta (`quit` / `q` / `.` / `exit`)** → para todos os servidores e encerra direto com código 0, sem perguntar reseleção.
-- No **`yarn setup`**, se o `yarn` sequencial já tinha terminado, o reselect **não** reinstala dependências — só a fase `dev`.
-- A pré-marcação vale **só nesta sessão**; a próxima `yarn dev` / `yarn setup` "fria" abre o menu sem marcar nada.
+Ctrl+C ou o comando `quit` (`q`, `.`, `exit` ou Ctrl+D) para todos os servidores e encerra diretamente com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
 
 ### Como `yarn test` resolve cada suíte
 
