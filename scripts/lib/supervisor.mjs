@@ -1500,7 +1500,20 @@ export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, igno
         checkoutRepos({ branch, repos, reposRoot: root, log }),
       ),
     open: (repos, log) => {
-      const r = activateRepos(repos, root);
+      let loggedError = false;
+      const r = activateRepos(repos, root, {
+        logError: (line) => {
+          loggedError = true;
+          log(line);
+        },
+      });
+      if (!r.ok && r.activated.length === 0) {
+        if (r.skipped.length) log(`ignorados (não são git): ${r.skipped.join(", ")}`);
+        if (r.failed.length) log(`falharam: ${r.failed.join(", ")}`);
+        if (r.error && !loggedError) log(r.error);
+        log("Source Control não foi alterado.");
+        return r;
+      }
       log(`Source Control: ${r.activated.join(", ") || "nenhum"} (lista substituída).`);
       if (r.skipped.length) log(`ignorados (não são git): ${r.skipped.join(", ")}`);
       if (r.failed.length) log(`falharam: ${r.failed.join(", ")}`);

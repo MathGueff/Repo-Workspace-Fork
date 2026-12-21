@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
+  buildRepoOps,
   createLineSplitter,
   parseControlCommand,
   reposWithDependencyChanges,
@@ -1039,5 +1040,38 @@ describe("superviseCommands: comandos do hub", () => {
     input.write("q\n");
     await done;
     assert.equal(isAlive(taskPid), false, "a task em background deve estar encerrada quando o supervisor resolve");
+  });
+
+  it("buildRepoOps.open encaminha erros pelo log do supervisor sem afirmar substituição falsa", () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "sup-open-"));
+    const origError = console.error;
+    const stderrLeaks = [];
+    console.error = (...args) => stderrLeaks.push(args.join(" "));
+    try {
+      fs.mkdirSync(path.join(tmp, "docs"), { recursive: true });
+      const ops = buildRepoOps(tmp);
+
+      // 1) Nenhum repositório git válido na seleção.
+      const nonGitLogs = [];
+      const r1 = ops.open(["docs"], (l) => nonGitLogs.push(l));
+      assert.equal(r1.ok, false);
+      assert.ok(nonGitLogs.some((l) => /Source Control não foi alterado/.test(l)));
+      assert.ok(!nonGitLogs.some((l) => /lista substituída/.test(l)));
+
+      // 2) .vscode/settings.json com JSON inválido.
+      fs.mkdirSync(path.join(tmp, "api", ".git"), { recursive: true });
+      fs.mkdirSync(path.join(tmp, ".vscode"), { recursive: true });
+      fs.writeFileSync(path.join(tmp, ".vscode", "settings.json"), "{ invalid json", "utf8");
+      const badJsonLogs = [];
+      const r2 = ops.open(["api"], (l) => badJsonLogs.push(l));
+      assert.equal(r2.ok, false);
+      assert.ok(badJsonLogs.some((l) => /JSON inválido/.test(l)));
+      assert.ok(badJsonLogs.some((l) => /Source Control não foi alterado/.test(l)));
+      assert.ok(!badJsonLogs.some((l) => /lista substituída/.test(l)));
+      assert.deepEqual(stderrLeaks, [], "não deve vazar mensagens direto no console.error");
+    } finally {
+      console.error = origError;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
   });
 });
