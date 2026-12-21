@@ -11,12 +11,14 @@ import {
   createCompleter,
   createLineSplitter,
   parseControlCommand,
+  parseLogFilter,
   reposWithDependencyChanges,
   HELP_TEXT,
   formatNotice,
   formatRuler,
   resolveTargets,
   sanitizeLine,
+  stripAnsi,
   superviseCommands as rawSuperviseCommands,
 } from "../scripts/lib/supervisor.mjs";
 
@@ -72,6 +74,9 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand("rm core").action, "remove");
     assert.equal(parseControlCommand("clear").action, "clear");
     assert.equal(parseControlCommand("cl").action, "clear");
+    assert.equal(parseControlCommand("filter error").action, "filter");
+    assert.equal(parseControlCommand("fl error").action, "filter");
+    assert.equal(parseControlCommand("grep error").action, "filter");
     assert.equal(parseControlCommand("pl").action, "pull");
   });
 
@@ -123,6 +128,8 @@ describe("createCompleter", () => {
     assert.deepEqual(completer("switch feat/"), [[], "feat/"]);
     // A partir do 2º argumento de switch, sugere repos do dev + gitRepos + all.
     assert.deepEqual(completer("co main z"), [["zeta"], "z"]);
+    assert.deepEqual(completer("filter "), [["off", "clear", "all"], ""]);
+    assert.deepEqual(completer("fl c"), [["clear"], "c"]);
     assert.deepEqual(completer("unknown "), [[], ""]);
   });
 });
@@ -174,7 +181,7 @@ describe("HELP_TEXT", () => {
   });
 
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "cl", "i", "pl", "co", "checkout", "q", "."]) {
+    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "fl", "grep", "cl", "i", "pl", "co", "checkout", "q", "."]) {
       assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
     }
   });
@@ -199,6 +206,35 @@ describe("sanitizeLine", () => {
   it("remove OSC de título e não mexe em linha comum", () => {
     assert.equal(sanitizeLine("\x1b]0;yarn\x07ok"), "ok");
     assert.equal(sanitizeLine("[INFO] ts-node-dev"), "[INFO] ts-node-dev");
+  });
+});
+
+describe("stripAnsi / parseLogFilter", () => {
+  it("remove códigos ANSI de cor antes da comparação", () => {
+    assert.equal(stripAnsi("\x1b[31mERROR\x1b[0m: boom"), "ERROR: boom");
+  });
+
+  it("filtra texto simples case-insensitive e regex (/.../) sem flag g stateful", () => {
+    const plain = parseLogFilter("http error");
+    assert.equal("error" in plain, false);
+    assert.equal(plain.filter.test("\x1b[31mHTTP Error\x1b[0m 500"), true);
+    assert.equal(plain.filter.test("ok 200"), false);
+
+    const rx = parseLogFilter("/tick alpha [24]/g");
+    assert.equal("error" in rx, false);
+    assert.equal(rx.filter.test("tick alpha 2"), true);
+    assert.equal(rx.filter.test("tick alpha 4"), true);
+    assert.equal(rx.filter.test("tick alpha 3"), false);
+  });
+
+  it("desativa com vazio, off, clear ou all e rejeita regex inválida", () => {
+    assert.deepEqual(parseLogFilter(""), { filter: null });
+    assert.deepEqual(parseLogFilter("off"), { filter: null });
+    assert.deepEqual(parseLogFilter("CLEAR"), { filter: null });
+    assert.deepEqual(parseLogFilter("all"), { filter: null });
+    const bad = parseLogFilter("/[unclosed/");
+    assert.equal("error" in bad, true);
+    assert.match(bad.error, /Regex inválida/);
   });
 });
 
@@ -725,6 +761,46 @@ describe("superviseCommands: focus", () => {
     input.write("focus nope\n");
     await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
     assert.doesNotMatch(out.read(), /mostrando só/);
+    input.write("q\n");
+    await done;
+  });
+});
+
+describe("superviseCommands: filter", () => {
+  it("filtra novos logs por texto e regex, mantém avisos e limpa com off", async () => {
+    const { input, out, done } = startSupervisor([
+      descriptor("alpha", "tick"),
+      descriptor("beta", "tick"),
+    ]);
+    await waitFor(() => /tick beta 2/.test(out.read()));
+
+    input.write("filter\n");
+    await waitFor(() => /Nenhum filtro ativo/.test(out.read()));
+
+    input.write("filter tick beta\n");
+    await waitFor(() => /filtrando novos logs por "tick beta"/.test(out.read()));
+    const mark = out.read().length;
+    await waitFor(() => /\[beta\] tick beta/.test(out.read().slice(mark)));
+    assert.doesNotMatch(out.read().slice(mark), /\[alpha\] tick alpha/);
+
+    input.write("filter\n");
+    await waitFor(() => /Filtro ativo: "tick beta"/.test(out.read()));
+
+    input.write("filter /[unclosed/\n");
+    await waitFor(() => /Regex inválida/.test(out.read()));
+    const markAfterBad = out.read().length;
+    await waitFor(() => /\[beta\] tick beta/.test(out.read().slice(markAfterBad)));
+    assert.doesNotMatch(out.read().slice(markAfterBad), /\[alpha\] tick alpha/);
+
+    input.write("filter off\n");
+    await waitFor(() => /filtro removido/.test(out.read()));
+    const markAfterOff = out.read().length;
+    await waitFor(
+      () =>
+        /\[alpha\] tick alpha/.test(out.read().slice(markAfterOff)) &&
+        /\[beta\] tick beta/.test(out.read().slice(markAfterOff)),
+    );
+
     input.write("q\n");
     await done;
   });

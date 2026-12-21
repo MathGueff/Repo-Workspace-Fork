@@ -28,7 +28,7 @@ import {
 /**
  * Supervisor do `yarn dev`: sobe cada repo como processo próprio, com saída
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
- * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit`) para
+ * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `filter`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
  * do hub (`install`, `pull`, `switch`) sem sair dele, nos repos
  * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
@@ -58,6 +58,9 @@ const COMMAND_ALIASES = {
   rm: "remove",
   focus: "focus",
   f: "focus",
+  filter: "filter",
+  fl: "filter",
+  grep: "filter",
   clear: "clear",
   cl: "clear",
   quit: "quit",
@@ -202,6 +205,11 @@ export function createCompleter({ names, addable, poolFor }) {
     }
     const action = COMMAND_ALIASES[tokens[0].toLowerCase()];
     if (!action) return [[], last];
+    if (action === "filter") {
+      const options = ["off", "clear", "all"];
+      const hits = options.filter((c) => c.startsWith(last));
+      return [hits.length ? hits : options, last];
+    }
     const leadingCount = (LEADING_ARGS[action] ?? []).length;
     if (tokens.length <= 1 + leadingCount) return [[], last];
 
@@ -285,8 +293,59 @@ export function formatRuler(title, width, color = true) {
 
 /** CSI que mexe em cursor/tela (tudo menos SGR `m`, que é cor). */
 const CURSOR_CSI = /\x1b\[[0-9;?]*[A-Za-ln-z@`]/g;
+/** Códigos SGR ANSI de cor/estilo. */
+const ANSI_SGR = /\x1b\[[0-9;]*m/g;
 /** OSC (ex.: título da janela), terminado por BEL ou ESC \\. */
 const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * Remove códigos ANSI de cor/estilo e sequências de cursor/OSC.
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripAnsi(text) {
+  return String(text).replace(OSC, "").replace(CURSOR_CSI, "").replace(ANSI_SGR, "");
+}
+
+/**
+ * Interpreta o argumento do comando `filter`.
+ * Aceita texto simples (case-insensitive), regex (`/padrão/` ou `/padrão/flags`)
+ * ou palavras para desativar (`off`, `clear`, `all`, `*`).
+ *
+ * @param {string} rawPattern
+ * @returns {{ filter: { label: string, test: (line: string) => boolean } | null } | { error: string }}
+ */
+export function parseLogFilter(rawPattern) {
+  const text = String(rawPattern ?? "").trim();
+  if (text === "" || ["off", "clear", "all", "*"].includes(text.toLowerCase())) {
+    return { filter: null };
+  }
+  const regexMatch = /^\/(.+)\/([a-z]*)$/.exec(text);
+  if (regexMatch) {
+    const [, pattern, rawFlags] = regexMatch;
+    const flags = (rawFlags || "i").replace(/[gy]/g, "");
+    try {
+      const regex = new RegExp(pattern, flags);
+      return {
+        filter: {
+          label: text,
+          test: (line) => regex.test(stripAnsi(line)),
+        },
+      };
+    } catch (e) {
+      return {
+        error: `Regex inválida (${text}): ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  }
+  const needle = text.toLowerCase();
+  return {
+    filter: {
+      label: text,
+      test: (line) => stripAnsi(line).toLowerCase().includes(needle),
+    },
+  };
+}
 
 /**
  * Deixa a linha segura para ganhar prefixo: remove códigos que movem o cursor
@@ -453,7 +512,7 @@ export function superviseCommands(descriptors, opts = {}) {
       busy: false,
       removed: false,
       /** Linhas recebidas enquanto o repo estava fora do foco. */
-      hidden: /** @type {string[]} */ ([]),
+      hidden: /** @type {Array<{ text: string, raw: string }>} */ ([]),
       hiddenDropped: 0,
       /** @type {Array<() => void>} */
       waiters: [],
@@ -477,6 +536,8 @@ export function superviseCommands(descriptors, opts = {}) {
     let opRunning = null;
     /** Repos em foco; `null` = mostra todos. @type {Set<string> | null} */
     let focused = null;
+    /** Filtro textual/regex para novos logs de servidor; `null` = sem filtro. @type {{ label: string, test: (line: string) => boolean } | null} */
+    let logFilter = null;
     /** @type {Map<import("node:child_process").ChildProcess, Promise<number>>} */
     const tasks = new Map();
     /** @type {readline.Interface | null} */
@@ -529,6 +590,7 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const isVisible = (proc) => focused === null || focused.has(proc.name);
+    const matchesFilter = (rawLine) => logFilter === null || logFilter.test(rawLine);
 
     const clearScreen = () => {
       if (!terminal) return;
@@ -559,21 +621,31 @@ export function superviseCommands(descriptors, opts = {}) {
       addable: addable(),
     });
 
-    /** Saída do servidor: mostra se estiver em foco; senão guarda para o refoco. */
-    const printServer = (proc, text) => {
+    /** Saída do servidor: mostra se estiver em foco e casar com o filtro; se oculto pelo focus, guarda para o refoco. */
+    const printServer = (proc, text, rawLine = text) => {
       if (isVisible(proc)) {
-        print(text);
+        if (matchesFilter(rawLine)) print(text);
         return;
       }
-      proc.hidden.push(text);
+      proc.hidden.push({ text, raw: rawLine });
       if (proc.hidden.length > HIDDEN_BUFFER_LINES) {
         proc.hidden.shift();
         proc.hiddenDropped += 1;
       }
     };
 
-    const basePrompt = () =>
-      focused === null ? "dev> " : `dev[${[...focused].join(",")}]> `;
+    const basePrompt = () => {
+      const parts = [];
+      if (focused !== null) parts.push([...focused].join(","));
+      if (logFilter !== null) {
+        const label =
+          logFilter.label.length > 24
+            ? `${logFilter.label.slice(0, 21)}…`
+            : logFilter.label;
+        parts.push(`filter: ${label}`);
+      }
+      return parts.length === 0 ? "dev> " : `dev[${parts.join(" | ")}]> `;
+    };
     const refreshPrompt = () => {
       if (rl && terminal) {
         rl.setPrompt(paint(90, basePrompt()));
@@ -583,13 +655,37 @@ export function superviseCommands(descriptors, opts = {}) {
     /** Mostra o que um repo imprimiu enquanto estava oculto. */
     const replayHidden = (proc) => {
       if (proc.hidden.length === 0) return;
-      const lines = proc.hidden.splice(0);
+      const entries = proc.hidden.splice(0);
       const dropped = proc.hiddenDropped;
       proc.hiddenDropped = 0;
+      const visible = entries.filter((e) => matchesFilter(e.raw));
+      if (visible.length === 0) return;
       const title = dropped
-        ? `${proc.name}: últimas ${lines.length} linhas enquanto oculto (${dropped} mais antigas descartadas)`
-        : `${proc.name}: ${lines.length} linha${lines.length === 1 ? "" : "s"} enquanto oculto`;
-      block(title, () => lines.forEach((l) => print(l)));
+        ? `${proc.name}: últimas ${visible.length} linhas enquanto oculto (${dropped} mais antigas descartadas)`
+        : `${proc.name}: ${visible.length} linha${visible.length === 1 ? "" : "s"} enquanto oculto`;
+      block(title, () => visible.forEach((e) => print(e.text)));
+    };
+
+    /** @param {string} rawArg trecho após o comando `filter` */
+    const setFilter = (rawArg) => {
+      const trimmed = rawArg.trim();
+      if (trimmed === "") {
+        info(
+          logFilter === null
+            ? 'Nenhum filtro ativo. Use "filter <texto>" ou "filter /regex/" (ex.: "filter error").'
+            : `Filtro ativo: "${logFilter.label}". Use "filter off" para limpar.`,
+        );
+        return;
+      }
+      const parsed = parseLogFilter(trimmed);
+      if ("error" in parsed) {
+        warn(parsed.error);
+        return;
+      }
+      logFilter = parsed.filter;
+      refreshPrompt();
+      if (logFilter === null) act("filtro removido, mostrando todos os novos logs.");
+      else act(`filtrando novos logs por "${logFilter.label}" ("filter off" remove).`);
     };
 
     /** @param {string[]} targets */
@@ -718,7 +814,7 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.status = "running";
 
       const emit = (line) => {
-        printServer(proc, `${proc.prefix} ${line}`);
+        printServer(proc, `${proc.prefix} ${line}`, line);
       };
       const out = createLineSplitter(emit);
       const err = createLineSplitter(emit);
@@ -1236,6 +1332,9 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         case "focus":
           setFocus(targets);
+          return;
+        case "filter":
+          setFilter(String(line).trim().replace(/^\S+\s*/, ""));
           return;
         case "clear":
           clearScreen();
