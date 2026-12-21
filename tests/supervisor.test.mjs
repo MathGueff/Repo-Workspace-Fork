@@ -70,6 +70,8 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand(".").action, "quit");
     assert.equal(parseControlCommand("a core").action, "add");
     assert.equal(parseControlCommand("rm core").action, "remove");
+    assert.equal(parseControlCommand("clear").action, "clear");
+    assert.equal(parseControlCommand("cl").action, "clear");
     assert.equal(parseControlCommand("pl").action, "pull");
   });
 
@@ -172,7 +174,7 @@ describe("HELP_TEXT", () => {
   });
 
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "i", "pl", "co", "checkout", "q", "."]) {
+    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "cl", "i", "pl", "co", "checkout", "q", "."]) {
       assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
     }
   });
@@ -723,6 +725,45 @@ describe("superviseCommands: focus", () => {
     input.write("focus nope\n");
     await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
     assert.doesNotMatch(out.read(), /mostrando só/);
+    input.write("q\n");
+    await done;
+  });
+});
+
+describe("superviseCommands: clear", () => {
+  it("limpa o terminal sem parar os servidores", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: true,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      probeServers: noPorts,
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    const [alphaPid] = pidsOf(out.read(), "alpha");
+
+    const beforeClear = out.read().length;
+    input.write("clear\n");
+    await waitFor(() => out.read().slice(beforeClear).includes("\x1b[2J\x1b[3J\x1b[H"));
+    assert.match(
+      out.read().slice(beforeClear),
+      /\[DEV\].*Terminal limpo, novas mensagens aparecerão abaixo\./,
+    );
+    assert.equal(isAlive(alphaPid), true, "alpha deveria seguir rodando");
+
+    const beforeCl = out.read().length;
+    input.write("cl\n");
+    await waitFor(() => out.read().slice(beforeCl).includes("\x1b[2J\x1b[3J\x1b[H"));
+    assert.match(
+      out.read().slice(beforeCl),
+      /\[DEV\].*Terminal limpo, novas mensagens aparecerão abaixo\./,
+    );
+    assert.equal(isAlive(alphaPid), true, "alpha deveria seguir rodando após cl");
+
     input.write("q\n");
     await done;
   });

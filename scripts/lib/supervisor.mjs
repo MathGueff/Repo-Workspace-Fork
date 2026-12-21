@@ -58,6 +58,8 @@ const COMMAND_ALIASES = {
   rm: "remove",
   focus: "focus",
   f: "focus",
+  clear: "clear",
+  cl: "clear",
   quit: "quit",
   q: "quit",
   ".": "quit",
@@ -527,6 +529,12 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const isVisible = (proc) => focused === null || focused.has(proc.name);
+
+    const clearScreen = () => {
+      if (!terminal) return;
+      output.write("\x1b[2J\x1b[3J\x1b[H");
+      info("Terminal limpo, novas mensagens aparecerão abaixo.");
+    };
 
     /** Retrato dos processos para o `ls`. @returns {import("./dev-status.mjs").StatusSnapshot} */
     const snapshot = () => ({
@@ -1228,6 +1236,9 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         case "focus":
           setFocus(targets);
+          return;
+        case "clear":
+          clearScreen();
           return;
         case "quit":
           shutdown({ interrupted: false });
