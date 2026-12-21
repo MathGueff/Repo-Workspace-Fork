@@ -173,11 +173,12 @@ describe("HELP_TEXT", () => {
     assert.doesNotMatch(HELP_TEXT, /Pull\/checkout não reiniciam/);
   });
 
-  it("servidores na ordem start, stop, restart, ls, add, remove, focus, quit", () => {
-    const order = ["start", "stop", "restart", "ls", "add", "remove", "focus", "quit"];
+  it("separa Servidores (start..quit) e Saída (focus, filter, clear) na ordem certa", () => {
+    const order = ["start", "stop", "restart", "ls", "add", "remove", "quit", "focus", "filter", "clear"];
     const at = order.map((c) => HELP_TEXT.search(new RegExp(`^ {2}${c} `, "m")));
     assert.ok(at.every((i) => i > 0));
     assert.deepEqual([...at].sort((a, b) => a - b), at);
+    assert.match(HELP_TEXT, /^Saída:$/m);
   });
 
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
