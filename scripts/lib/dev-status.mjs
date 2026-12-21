@@ -1,8 +1,8 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { runGit } from "./git.mjs";
-import { DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
+import { runGit, runGitAsync } from "./git.mjs";
+import { BOOT_WINDOW_MS } from "./listening-ports.mjs";
 
 /**
  * Status do `ls` do supervisor do `yarn dev`: junta o retrato dos processos
@@ -41,8 +41,9 @@ const MTIME_SLACK_MS = 2000;
  *   branchAtStart: string | null,
  *   activity: string | null,
  *   hidden: boolean,
- *   hosts?: Array<{ url: string, label: string | null }>,
- *   ready?: boolean,
+ *   listening?: boolean,
+ *   hadPort?: boolean,
+ *   watcherIdle?: boolean,
  * }} RepoSnapshot
  * @typedef {{ repos: RepoSnapshot[], addable: string[] }} StatusSnapshot
  * @typedef {"ok" | "stale" | "missing" | "unknown" | "n/a"} DepsState
@@ -193,6 +194,48 @@ export function collectRepoInfo(cwd) {
 }
 
 /**
+ * Versão assíncrona de {@link currentBranch} para uso no `ls` sem travar o terminal.
+ * @param {string} cwd
+ * @returns {Promise<string | null>}
+ */
+export async function currentBranchAsync(cwd) {
+  if (!fs.existsSync(path.join(cwd, ".git"))) return null;
+  const r = await runGitAsync(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (r.exitCode !== 0) return null;
+  if (r.text !== "HEAD") return r.text;
+  const sha = await runGitAsync(cwd, ["rev-parse", "--short", "HEAD"]);
+  return sha.exitCode === 0 ? `(${sha.text})` : null;
+}
+
+/**
+ * Versão assíncrona de {@link collectRepoInfo}: consulta upstream e status em paralelo.
+ *
+ * @param {string} cwd
+ * @returns {Promise<RepoInfo>}
+ */
+export async function collectRepoInfoAsync(cwd) {
+  const branch = await currentBranchAsync(cwd);
+  let ahead = 0;
+  let behind = 0;
+  let hasUpstream = false;
+  let dirty = 0;
+  if (branch !== null) {
+    const [ab, st] = await Promise.all([
+      runGitAsync(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{u}"]),
+      runGitAsync(cwd, ["status", "--porcelain"]),
+    ]);
+    const m = ab.exitCode === 0 ? /^(\d+)\s+(\d+)$/.exec(ab.text) : null;
+    if (m) {
+      hasUpstream = true;
+      ahead = Number(m[1]);
+      behind = Number(m[2]);
+    }
+    if (st.exitCode === 0 && st.text !== "") dirty = st.text.split("\n").length;
+  }
+  return { branch, ahead, behind, hasUpstream, dirty, deps: dependencyState(cwd) };
+}
+
+/**
  * @param {number} ms
  * @returns {string} ex.: "45 s", "12 min", "1 h 05 min"
  */
@@ -208,11 +251,10 @@ export function formatDuration(ms) {
 const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
 
 /**
- * Linhas do status: por repo, uma linha de processo, outra de git/deps e,
- * se o servidor tem porta aberta, uma com os hosts locais.
+ * Linhas do status: por repo, uma linha de processo e outra de git/deps.
  *
- * `bootWindowMs`: quanto tempo um servidor sem host aparece como "subindo";
- * depois vira "rodando · host não detectado" (há servidores sem porta).
+ * `bootWindowMs`: quanto tempo um servidor sem porta aberta aparece como
+ * "subindo…"; depois conta como "rodando" (há servidores/workers sem porta).
  *
  * @param {StatusSnapshot} snapshot
  * @param {Map<string, RepoInfo | null>} infos
@@ -222,7 +264,7 @@ const clock =(ms) => new Date(ms).toTimeString().slice(0, 5);
 export function formatStatusLines(
   snapshot,
   infos,
-  { color = true, now = Date.now(), bootWindowMs = DEFAULT_HOST_DETECTION.bootWindowMs } = {},
+  { color = true, now = Date.now(), bootWindowMs = BOOT_WINDOW_MS } = {},
 ) {
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
   const gray = (t) => paint(90, t);
@@ -236,16 +278,22 @@ export function formatStatusLines(
     const num = `${String(i + 1).padStart(2)}. `;
     /** @type {string[]} */
     const parts = [];
+    const isListening = Boolean(r.listening);
+    const watcherCrashed = r.status === "running" && Boolean(r.watcherIdle) && !isListening;
+    const portClosed = r.status === "running" && Boolean(r.hadPort) && !isListening;
     if (r.status === "running") {
-      const waiting = r.ready === false;
-      const booting = waiting && r.startedAt !== null && now - r.startedAt < bootWindowMs;
-      parts.push(
-        (booting ? paint(33, "subindo…") : paint(32, "rodando")) +
-          gray(` pid ${r.pid}${r.startedAt ? ` há ${formatDuration(now - r.startedAt)}` : ""}`),
-      );
-      if (waiting && !booting) parts.push(gray("host não detectado"));
-      // Já teve porta e agora não tem: o app caiu, mas o processo (ex.: tsnd) segue vivo.
-      if (r.ready && r.hosts && r.hosts.length === 0) parts.push(paint(33, "host fechado"));
+      const duration = gray(` pid ${r.pid}${r.startedAt ? ` há ${formatDuration(now - r.startedAt)}` : ""}`);
+      if (watcherCrashed) {
+        parts.push(paint("1;31", "erro") + duration);
+        parts.push(portClosed ? paint(33, "porta fechada") : gray("aguardando alterações"));
+      } else if (portClosed) {
+        parts.push(paint("1;31", "erro") + duration);
+        parts.push(paint(33, "porta fechada"));
+      } else {
+        const waiting = r.listening === false && !r.hadPort;
+        const booting = waiting && r.startedAt !== null && now - r.startedAt < bootWindowMs;
+        parts.push((booting ? paint(33, "subindo…") : paint(32, "rodando")) + duration);
+      }
     } else if (r.status === "stopping") {
       parts.push(paint(33, "parando…"));
     } else if (r.lastExit?.crashed) {
@@ -294,10 +342,6 @@ export function formatStatusLines(
       detail.push(paint(33, `⚠ subiu em ${r.branchAtStart}: rs ${r.name}`));
     }
     lines.push(`${indent}${detail.join(sep)}`);
-    if (r.status === "running" && r.hosts?.length) {
-      const hosts = r.hosts.map((h) => (h.label ? `${h.label} ` : "") + paint(4, h.url));
-      lines.push(`${indent}${gray("host")} ${hosts.join(sep)}`);
-    }
   });
 
   if (snapshot.addable.length) {

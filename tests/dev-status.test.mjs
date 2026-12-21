@@ -7,7 +7,9 @@ import { spawnSync } from "node:child_process";
 import {
   DEPS_MARKER,
   collectRepoInfo,
+  collectRepoInfoAsync,
   currentBranch,
+  currentBranchAsync,
   dependencyState,
   formatDuration,
   formatStatusLines,
@@ -139,7 +141,7 @@ describe("formatStatusLines", () => {
     ]);
   });
 
-  it("subindo até anunciar o host; host só com o servidor rodando", () => {
+  it("subindo até abrir porta ou passar janela de boot; porta fechada acusa erro sem exibir hosts", () => {
     const snapshot = {
       addable: [],
       repos: [
@@ -148,21 +150,18 @@ describe("formatStatusLines", () => {
           name: "web",
           status: "running",
           pid: 1,
-          hosts: [
-            { url: "http://localhost:3000", label: "app" },
-            { url: "http://localhost:3015", label: null },
-          ],
-          ready: true,
+          listening: true,
+          hadPort: true,
         },
-        { ...base, name: "api", status: "stopped", hosts: [{ url: "http://localhost:3000", label: null }] },
+        { ...base, name: "api", status: "stopped", listening: false },
         {
           ...base,
           name: "srv",
           status: "running",
           pid: 2,
           startedAt: now - 30_000,
-          hosts: [],
-          ready: false,
+          listening: false,
+          hadPort: false,
         },
         {
           ...base,
@@ -170,16 +169,16 @@ describe("formatStatusLines", () => {
           status: "running",
           pid: 3,
           startedAt: now - 10 * 60_000,
-          hosts: [],
-          ready: false,
+          listening: false,
+          hadPort: false,
         },
         {
           ...base,
           name: "tsnd",
           status: "running",
           pid: 4,
-          hosts: [],
-          ready: true,
+          listening: false,
+          hadPort: true,
         },
       ],
     };
@@ -194,7 +193,6 @@ describe("formatStatusLines", () => {
     assert.deepEqual(lines, [
       "   1. web   rodando pid 1",
       "      main",
-      "      host app http://localhost:3000 · http://localhost:3015",
       "",
       "   2. api   parado",
       "      main",
@@ -202,19 +200,19 @@ describe("formatStatusLines", () => {
       "   3. srv   subindo… pid 2 há 30 s",
       "      main",
       "",
-      "   4. old   rodando pid 3 há 10 min · host não detectado",
+      "   4. old   rodando pid 3 há 10 min",
       "      main",
       "",
-      "   5. tsnd  rodando pid 4 · host fechado",
+      "   5. tsnd  erro pid 4 · porta fechada",
       "      main",
     ]);
-    // A janela de boot vem da config.
+    // A janela de boot pode ser sobrescrita via opção.
     const short = formatStatusLines(
       { addable: [], repos: [snapshot.repos[2]] },
       infos,
       { color: false, now, bootWindowMs: 10_000 },
     );
-    assert.equal(short[0], "   1. srv  rodando pid 2 há 30 s · host não detectado");
+    assert.equal(short[0], "   1. srv  rodando pid 2 há 30 s");
   });
 
   it("parada pedida, atividade e oculto pelo focus", () => {
@@ -237,10 +235,72 @@ describe("formatStatusLines", () => {
       "      git indisponível",
     ]);
   });
+
+  it("acusa erro pelo estado do watcher no SO (watcherIdle) sem depender de log nem exibir hosts", () => {
+    const snapshot = {
+      addable: [],
+      repos: [
+        {
+          ...base,
+          name: "api-server",
+          status: "running",
+          pid: 13464,
+          startedAt: now - 3 * 60_000,
+          listening: false,
+          hadPort: false,
+          watcherIdle: true,
+        },
+        {
+          ...base,
+          name: "reloaded",
+          status: "running",
+          pid: 20,
+          startedAt: now - 5 * 60_000,
+          listening: false,
+          hadPort: true,
+          watcherIdle: true,
+        },
+        {
+          ...base,
+          name: "booting-core",
+          status: "running",
+          pid: 25,
+          startedAt: now - 60_000,
+          listening: false,
+          hadPort: false,
+          watcherIdle: false,
+        },
+        {
+          ...base,
+          name: "healthy",
+          status: "running",
+          pid: 30,
+          listening: true,
+          hadPort: true,
+          watcherIdle: false,
+        },
+      ],
+    };
+    const infos = new Map(snapshot.repos.map((r) => [r.name, info()]));
+    const lines = formatStatusLines(snapshot, infos, { color: false, now });
+    assert.deepEqual(lines, [
+      "   1. api-server    erro pid 13464 há 3 min · aguardando alterações",
+      "      main",
+      "",
+      "   2. reloaded      erro pid 20 há 5 min · porta fechada",
+      "      main",
+      "",
+      "   3. booting-core  subindo… pid 25 há 1 min",
+      "      main",
+      "",
+      "   4. healthy       rodando pid 30",
+      "      main",
+    ]);
+  });
 });
 
 describe("currentBranch / collectRepoInfo", () => {
-  it("não herda branch nem arquivos alterados de um repositório git pai", () => {
+  it("não herda branch nem arquivos alterados de um repositório git pai", async () => {
     const parent = tempRepo();
     const child = path.join(parent, "service-without-git");
     try {
@@ -250,12 +310,22 @@ describe("currentBranch / collectRepoInfo", () => {
       fs.writeFileSync(path.join(parent, "dirty.txt"), "alterado");
 
       assert.equal(currentBranch(child), null);
+      assert.equal(await currentBranchAsync(child), null);
       const info = collectRepoInfo(child);
       assert.equal(info.branch, null);
       assert.equal(info.dirty, 0);
       assert.equal(info.ahead, 0);
       assert.equal(info.behind, 0);
       assert.equal(info.hasUpstream, false);
+      assert.deepEqual(await collectRepoInfoAsync(child), info);
+
+      // Também garante paridade em um repositório git real com working tree sujo.
+      spawnSync("git", ["config", "user.email", "t@t"], { cwd: parent, encoding: "utf8" });
+      spawnSync("git", ["config", "user.name", "t"], { cwd: parent, encoding: "utf8" });
+      spawnSync("git", ["add", "dirty.txt"], { cwd: parent, encoding: "utf8" });
+      spawnSync("git", ["commit", "-qm", "init"], { cwd: parent, encoding: "utf8" });
+      fs.writeFileSync(path.join(parent, "dirty.txt"), "alterado de novo");
+      assert.deepEqual(await collectRepoInfoAsync(parent), collectRepoInfo(parent));
     } finally {
       fs.rmSync(parent, { recursive: true, force: true });
     }

@@ -9,16 +9,24 @@
 | Comando | Papel |
 |---|---|
 | install / yarn | Instala deps nas subpastas elegíveis (Yarn); repos só-Deno entram na seleção e pulam yarn com aviso |
-| dev | Sobe `yarn dev` ou `deno task dev` sob o supervisor; comandos digitados controlam cada servidor; Ctrl+C encerra todos |
+| dev | Sobe `yarn dev` ou `deno task dev` sob supervisor interativo (`dev>`); `quit` e Ctrl+C encerram direto |
 | test | Roda testes Yarn (só pastas com `package.json`) |
-| setup | install + dev (mesma seleção) |
+| setup | install + dev supervisionado (mesma seleção) |
 | switch | Troca branch nos clones com `.git` |
 | pull | `git pull --ff-only` nos clones com `.git` |
 | open | Ativa repos no Source Control do editor |
 
-## Supervisor do `dev` (`dev` / fase `dev` do `setup`)
+## Supervisor interativo (`dev` / fase `dev` do `setup`)
 
-Cada repo roda como árvore de processos própria, com saída prefixada no mesmo terminal. Enquanto roda, aceita comandos: `start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit` (servidores) e os comandos de repo do hub, `install`, `test`, `pull`, `switch`, `sync`, `create-branch`, `branches`, `open`, que aceitam também repos fora do dev. Ctrl+C ou `q` para todos e encerra com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
+Durante `yarn dev` (e a etapa `dev` de `yarn setup`), o hub mantém um prompt `dev>` com saída prefixada por repositório, autocompletar por `Tab` e menus internos de seleção quando `<repo>` é omitido:
+
+- **Ciclo de vida por servidor:** `start` (`up`), `stop` (`kill`), `restart` (`rs`, `r`), `add` (`a`), `remove` (`rm`), `focus` (`f`), `ls` (`status`, `ps`), `help` (`h`, `?`) e `quit` (`q`, `.`, `exit`).
+- **Diagnóstico sob demanda (`ls`):** consulta portas TCP em `LISTEN`, árvore de processos de watchers (`ts-node-dev`, `nodemon`, `tsx watch`, `node --watch`), branch/upstream/alterações Git e integridade das dependências — exibindo estados `subindo…`, `rodando`, `erro` e `caiu` sem expor URLs de host nem fazer polling em background.
+- **Comandos do hub sem sair do `dev`:** `install` (`i`, para o servidor, instala e sobe novamente), `pull` (`pl`) e `switch` (`checkout`, `co`).
+
+## Comportamento ao encerrar (`dev` / fase `dev` do `setup`)
+
+Ctrl+C ou o comando `quit` (`q`, `.`, `exit` ou Ctrl+D) para todos os servidores e encerra diretamente com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
 
 ## Runtimes
 

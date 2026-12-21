@@ -228,11 +228,11 @@ export function cleanStaleMarkers(root, keep = []) {
  *
  * @param {string[]} repos
  * @param {string} root
- * @param {{ verbose?: boolean }} [opts]
- * @returns {{ ok: boolean, activated: string[], skipped: string[], failed: string[] }}
+ * @param {{ verbose?: boolean, logError?: (line: string) => void }} [opts]
+ * @returns {{ ok: boolean, activated: string[], skipped: string[], failed: string[], error: string | null }}
  */
 export function activateRepos(repos, root, opts = {}) {
-  const { verbose = false } = opts;
+  const { verbose = false, logError = console.error } = opts;
 
   /** @type {string[]} */
   const gitRepos = [];
@@ -245,26 +245,32 @@ export function activateRepos(repos, root, opts = {}) {
   }
 
   if (verbose && skipped.length > 0) {
-    console.error(`Ignorados (não são repositórios git): ${skipped.join(", ")}`);
+    logError(`Ignorados (não são repositórios git): ${skipped.join(", ")}`);
   }
 
   if (verbose && repos.length > 0 && gitRepos.length === 0) {
-    console.error("Nenhum repositório git para ativar no Source Control.");
+    logError("Nenhum repositório git para ativar no Source Control.");
   }
 
   // Pedido não vazio que não resolve para nada é engano do chamador:
   // recusa sem destruir. Lista vazia segue adiante — esvaziar é intencional.
   if (repos.length > 0 && gitRepos.length === 0) {
-    return { ok: false, activated: [], skipped, failed: [] };
+    return {
+      ok: false,
+      activated: [],
+      skipped,
+      failed: [],
+      error: "Nenhum repositório git para ativar no Source Control.",
+    };
   }
 
   const persisted = persistScanRepositories(root, gitRepos);
   if (persisted.error) {
-    console.error(
+    logError(
       `[repos] ${persisted.path} não foi atualizado: ${persisted.error}. ` +
         "Corrija o arquivo à mão para a ativação sobreviver ao reload.",
     );
-    return { ok: false, activated: [], skipped, failed: [] };
+    return { ok: false, activated: [], skipped, failed: [], error: persisted.error };
   }
 
   // Invariante: existe marker exatamente para quem está em
@@ -276,21 +282,21 @@ export function activateRepos(repos, root, opts = {}) {
   const { probed, failed } = probeRepos(gitRepos, root);
 
   if (verbose) {
-    console.error(
+    logError(
       `\n→ Source Control: ${probed.length} repositório(s) ativado(s).`,
     );
     if (persisted.list) {
-      console.error(
+      logError(
         `  git.scanRepositories: ${persisted.list.join(", ") || "(vazio)"}`,
       );
     }
     if (removedMarkers > 0) {
-      console.error(
+      logError(
         `  ${removedMarkers} marker(s) removido(s); o painel só reflete a remoção após recarregar a janela (Developer: Reload Window).`,
       );
     }
     if (failed.length > 0) {
-      console.error(`  falharam: ${failed.join(", ")}`);
+      logError(`  falharam: ${failed.join(", ")}`);
     }
   }
 
@@ -299,5 +305,6 @@ export function activateRepos(repos, root, opts = {}) {
     activated: probed,
     skipped,
     failed,
+    error: null,
   };
 }

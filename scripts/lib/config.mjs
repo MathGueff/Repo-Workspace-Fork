@@ -1,7 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
 import { DEFAULT_ROOT } from "./root.mjs";
-import { DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
 
 const BUILTIN_IGNORE = ["node_modules", ".git", "scripts", "tests"];
 
@@ -9,28 +8,9 @@ const BUILTIN_IGNORE = ["node_modules", ".git", "scripts", "tests"];
  * @typedef {{
  *   ignore: string[],
  *   nodeVersionByRepo: Record<string, string>,
- *   testCommandByRepo: Record<string, string>,
- *   hostDetection: { throttleMs: number, idleMs: number, bootWindowMs: number },
- *   hostsByRepo: Record<string, HostConfig>
+ *   testCommandByRepo: Record<string, string>
  * }} ReposConfig
- * @typedef {{ labels?: Record<string, string>, ignore?: number[] }} HostConfig
  */
-
-/**
- * Tempos da detecção de host: os do arquivo valem quando são números >= 0.
- *
- * @param {unknown} raw
- */
-export function resolveHostDetection(raw) {
-  const out = { ...DEFAULT_HOST_DETECTION };
-  if (raw && typeof raw === "object") {
-    for (const key of Object.keys(out)) {
-      const v = /** @type {Record<string, unknown>} */ (raw)[key];
-      if (typeof v === "number" && Number.isFinite(v) && v >= 0) out[key] = v;
-    }
-  }
-  return out;
-}
 
 /**
  * @param {string} [root]
@@ -42,8 +22,6 @@ export function loadConfig(root = DEFAULT_ROOT, configPath = null) {
     ignore: [...BUILTIN_IGNORE],
     nodeVersionByRepo: {},
     testCommandByRepo: {},
-    hostDetection: { ...DEFAULT_HOST_DETECTION },
-    hostsByRepo: {},
   };
 
   const filePath = configPath
@@ -59,8 +37,6 @@ export function loadConfig(root = DEFAULT_ROOT, configPath = null) {
       ignore: [...defaults.ignore, ...(parsed.ignore || [])],
       nodeVersionByRepo: parsed.nodeVersionByRepo || {},
       testCommandByRepo: parsed.testCommandByRepo || {},
-      hostDetection: resolveHostDetection(parsed.hostDetection),
-      hostsByRepo: parsed.hostsByRepo || {},
     };
   } catch {
     return defaults;

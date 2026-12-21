@@ -9,40 +9,37 @@ import {
   resolveDevCommand,
 } from "./dev.mjs";
 import { discoverPackageRepos, discoverWorkspaceRepos } from "./config.mjs";
-import { resolveTestCommand } from "./test.mjs";
-import { activateRepos } from "./workspace.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
-import { createPortProbe, DEFAULT_HOST_DETECTION } from "./listening-ports.mjs";
+import { BOOT_WINDOW_MS, createPortProbe } from "./listening-ports.mjs";
 import {
-  collectRepoInfo,
+  collectRepoInfoAsync,
   currentBranch,
   formatStatusLines,
   markDependenciesInstalled,
 } from "./dev-status.mjs";
 import {
   checkoutRepos,
-  createBranchRepos,
   discoverGitRepos,
-  listBranches,
   pullRepos,
   runGit,
-  syncRepos,
 } from "./git.mjs";
 
 /**
  * Supervisor do `yarn dev`: sobe cada repo como processo próprio, com saída
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
- * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit`) para
+ * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `filter`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
- * do hub (`install`, `test`, `pull`, `switch`, `sync`, `create-branch`,
- * `branches`, `open`) sem sair dele, nos repos do dev ou em qualquer outro do
- * workspace. Ctrl+C (ou `q`) para todos e resolve com `{ interrupted: true }`.
+ * do hub (`install`, `pull`, `switch`) sem sair dele, nos repos
+ * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
+ * `{ interrupted: true }`; `quit` (`q`) encerra direto com `{ interrupted: false }`.
  */
 
 const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
 /** Linhas guardadas enquanto o menu de repos está aberto. */
 const HELD_LINES = 500;
+/** Folga inicial antes de considerar um watcher sem filho como erro no `ls`. */
+const WATCHER_BOOT_GRACE_MS = 2000;
 
 const COMMAND_ALIASES = {
   start: "start",
@@ -56,10 +53,16 @@ const COMMAND_ALIASES = {
   ps: "status",
   status: "status",
   add: "add",
+  a: "add",
   remove: "remove",
   rm: "remove",
   focus: "focus",
   f: "focus",
+  filter: "filter",
+  fl: "filter",
+  grep: "filter",
+  clear: "clear",
+  cl: "clear",
   quit: "quit",
   q: "quit",
   ".": "quit",
@@ -69,48 +72,35 @@ const COMMAND_ALIASES = {
   help: "help",
   install: "install",
   i: "install",
-  test: "test",
   pull: "pull",
+  pl: "pull",
   switch: "switch",
   checkout: "switch",
   co: "switch",
-  sync: "sync",
-  "create-branch": "create-branch",
-  cb: "create-branch",
-  branches: "branches",
-  branch: "branches",
-  br: "branches",
-  open: "open",
 };
 
 const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
 
 /** Operações que não podem rodar duas ao mesmo tempo. */
-const REPO_OPS = new Set(["install", "test", "pull", "switch", "sync", "create-branch", "open"]);
+const REPO_OPS = new Set(["install", "pull", "switch"]);
 
-/** Quantos argumentos vêm antes dos repos (branch, nova + origem). */
-const LEADING_ARGS = { switch: ["<branch>"], sync: ["<branch>"], "create-branch": ["<nova>", "<origem>"] };
+/** Quantos argumentos vêm antes dos repos (ex.: branch). */
+const LEADING_ARGS = { switch: ["<branch>"] };
 
 /** Operações de repo que exigem repo explícito (as outras usam os do dev). */
-const NEEDS_TARGETS = new Set(["install", "test", "switch", "sync", "create-branch"]);
+const NEEDS_TARGETS = new Set(["install", "switch"]);
 
 /**
  * Título do menu de repos de cada operação.
  * @param {string} action
- * @param {string[]} params branch (ou nova + origem)
+ * @param {string[]} params branch
  */
 function repoOpMessage(action, params) {
   switch (action) {
     case "install":
       return "Repos para instalar dependências";
-    case "test":
-      return "Repos para rodar os testes";
     case "switch":
       return `Repos para trocar para ${params[0]}`;
-    case "sync":
-      return `Repos para sincronizar com ${params[0]}`;
-    case "create-branch":
-      return `Repos para criar ${params[0]} a partir de ${params[1]}`;
     default:
       return `Repos para ${action}`;
   }
@@ -123,10 +113,12 @@ const SERVER_ACTION_MESSAGES = {
   restart: "Servidores para reiniciar",
 };
 
-/** Arquivos que, se mudarem num pull/checkout, pedem `install`. */
+/** Arquivos que, se mudarem num pull/checkout, pedem `install` ou reinício (Deno). */
 export const DEPENDENCY_FILES = [
   "package.json",
   "yarn.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
   "deno.json",
   "deno.lock",
 ];
@@ -188,6 +180,49 @@ export function resolveTargets(targets, names) {
   }
 
   return { matched, errors };
+}
+
+/**
+ * Cria a função `completer` do `readline` para autocompletar comandos e repos com Tab.
+ *
+ * @param {{
+ *   names: () => string[],
+ *   addable: () => string[],
+ *   poolFor: (action: string) => string[],
+ * }} deps
+ * @returns {(line: string) => [string[], string]}
+ */
+export function createCompleter({ names, addable, poolFor }) {
+  return (line) => {
+    const trimmed = String(line).trimStart();
+    if (trimmed === "") return [Object.keys(COMMAND_ALIASES), ""];
+    const tokens = trimmed.split(/\s+/);
+    const last = tokens[tokens.length - 1] ?? "";
+    if (tokens.length <= 1) {
+      const commands = Object.keys(COMMAND_ALIASES);
+      const hits = commands.filter((c) => c.startsWith(last));
+      return [hits.length ? hits : commands, last];
+    }
+    const action = COMMAND_ALIASES[tokens[0].toLowerCase()];
+    if (!action) return [[], last];
+    if (action === "filter") {
+      const options = ["off", "clear", "all"];
+      const hits = options.filter((c) => c.startsWith(last));
+      return [hits.length ? hits : options, last];
+    }
+    const leadingCount = (LEADING_ARGS[action] ?? []).length;
+    if (tokens.length <= 1 + leadingCount) return [[], last];
+
+    const currentNames = names();
+    const pool =
+      action === "add"
+        ? addable()
+        : REPO_OPS.has(action)
+          ? [...new Set([...currentNames, ...poolFor(action), "all"])]
+          : [...currentNames, "all"];
+    const hits = pool.filter((c) => c.startsWith(last));
+    return [hits.length ? hits : pool, last];
+  };
 }
 
 /**
@@ -258,8 +293,59 @@ export function formatRuler(title, width, color = true) {
 
 /** CSI que mexe em cursor/tela (tudo menos SGR `m`, que é cor). */
 const CURSOR_CSI = /\x1b\[[0-9;?]*[A-Za-ln-z@`]/g;
+/** Códigos SGR ANSI de cor/estilo. */
+const ANSI_SGR = /\x1b\[[0-9;]*m/g;
 /** OSC (ex.: título da janela), terminado por BEL ou ESC \\. */
 const OSC = /\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)/g;
+
+/**
+ * Remove códigos ANSI de cor/estilo e sequências de cursor/OSC.
+ * @param {string} text
+ * @returns {string}
+ */
+export function stripAnsi(text) {
+  return String(text).replace(OSC, "").replace(CURSOR_CSI, "").replace(ANSI_SGR, "");
+}
+
+/**
+ * Interpreta o argumento do comando `filter`.
+ * Aceita texto simples (case-insensitive), regex (`/padrão/` ou `/padrão/flags`)
+ * ou palavras para desativar (`off`, `clear`, `all`, `*`).
+ *
+ * @param {string} rawPattern
+ * @returns {{ filter: { label: string, test: (line: string) => boolean } | null } | { error: string }}
+ */
+export function parseLogFilter(rawPattern) {
+  const text = String(rawPattern ?? "").trim();
+  if (text === "" || ["off", "clear", "all", "*"].includes(text.toLowerCase())) {
+    return { filter: null };
+  }
+  const regexMatch = /^\/(.+)\/([a-z]*)$/.exec(text);
+  if (regexMatch) {
+    const [, pattern, rawFlags] = regexMatch;
+    const flags = (rawFlags || "i").replace(/[gy]/g, "");
+    try {
+      const regex = new RegExp(pattern, flags);
+      return {
+        filter: {
+          label: text,
+          test: (line) => regex.test(stripAnsi(line)),
+        },
+      };
+    } catch (e) {
+      return {
+        error: `Regex inválida (${text}): ${e instanceof Error ? e.message : String(e)}`,
+      };
+    }
+  }
+  const needle = text.toLowerCase();
+  return {
+    filter: {
+      label: text,
+      test: (line) => stripAnsi(line).toLowerCase().includes(needle),
+    },
+  };
+}
 
 /**
  * Deixa a linha segura para ganhar prefixo: remove códigos que movem o cursor
@@ -338,14 +424,14 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   killTimeoutMs?: number,
  *   now?: () => Date,
  *   openHelp?: (() => Promise<boolean>) | null,
- *   repoInfo?: (cwd: string) => import("./dev-status.mjs").RepoInfo | null,
+ *   repoInfo?: (cwd: string) => import("./dev-status.mjs").RepoInfo | null | Promise<import("./dev-status.mjs").RepoInfo | null>,
  *   branchOf?: (cwd: string) => string | null,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
  *   pickRepos?: ((
  *     candidates: string[],
  *     message: string,
- *     opts?: { preselected?: Set<string>, min?: number },
+ *     opts?: { preselected?: Set<string>, min?: number, signal?: AbortSignal },
  *   ) => Promise<string[] | null>) | null,
  * }} [opts]
  * @returns {Promise<{ interrupted: boolean, repos: string[] }>}
@@ -377,11 +463,12 @@ export function superviseCommands(descriptors, opts = {}) {
         ? (candidates, message, pickOpts = {}) =>
             terminalMultiselect({ input, output, candidates, message, color, ...pickOpts })
         : null;
-  const repoInfo = opts.repoInfo ?? collectRepoInfo;
+  const repoInfo = opts.repoInfo ?? collectRepoInfoAsync;
   const branchOf = opts.branchOf ?? currentBranch;
-  /** Portas em LISTEN de vários servidores numa consulta só (injetável nos testes). */
+  /** Estado de portas/watchers no SO consultado sob demanda pelo `ls`. */
   const probeServers = opts.probeServers ?? createPortProbe();
-  const hostTimings = { ...DEFAULT_HOST_DETECTION, ...opts.hostTimings };
+  const bootWindowMs = opts.bootWindowMs ?? BOOT_WINDOW_MS;
+  const watcherGraceMs = opts.watcherGraceMs ?? WATCHER_BOOT_GRACE_MS;
 
   const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
 
@@ -412,19 +499,20 @@ export function superviseCommands(descriptors, opts = {}) {
       branchAtStart: /** @type {string | null} */ (null),
       /** O que roda no repo agora (ex.: "instalando", "pull"). */
       activity: /** @type {string | null} */ (null),
-      /** Portas abertas agora (última consulta ao SO), já com rótulo e sem as ignoradas. */
-      hosts: /** @type {Array<{ url: string, label: string | null, port: number }>} */ ([]),
-      /** Já teve host desde o último start (terminou de subir). */
-      ready: false,
-      /** Saiu do boot: o log deixa de disparar consulta. */
-      bootDone: false,
-      /** Portas da consulta anterior, para saber quando estabilizou. */
-      lastPorts: /** @type {string | null} */ (null),
+      /** Tinha porta de aplicação aberta na última consulta do `ls`. */
+      listening: false,
+      /** Já teve porta de aplicação aberta desde o último start. */
+      hadPort: false,
+      /** Watcher vivo sem processo filho da aplicação (SO). */
+      watcherIdle: false,
+      /** Já viu o processo filho do watcher vivo desde o último start. */
+      hadWatcherChild: false,
       restartAfterStop: false,
       stopRequested: false,
       busy: false,
+      removed: false,
       /** Linhas recebidas enquanto o repo estava fora do foco. */
-      hidden: /** @type {string[]} */ ([]),
+      hidden: /** @type {Array<{ text: string, raw: string }>} */ ([]),
       hiddenDropped: 0,
       /** @type {Array<() => void>} */
       waiters: [],
@@ -443,17 +531,22 @@ export function superviseCommands(descriptors, opts = {}) {
   return new Promise((resolve) => {
     let finished = false;
     let shuttingDown = false;
+    let shutdownInterrupted = false;
     /** @type {string | null} */
     let opRunning = null;
     /** Repos em foco; `null` = mostra todos. @type {Set<string> | null} */
     let focused = null;
-    /** @type {Set<import("node:child_process").ChildProcess>} */
-    const tasks = new Set();
+    /** Filtro textual/regex para novos logs de servidor; `null` = sem filtro. @type {{ label: string, test: (line: string) => boolean } | null} */
+    let logFilter = null;
+    /** @type {Map<import("node:child_process").ChildProcess, Promise<number>>} */
+    const tasks = new Map();
     /** @type {readline.Interface | null} */
     let rl = null;
 
     /** Menu de seleção aberto: a saída espera para não riscar o menu. */
     let menuOpen = false;
+    /** @type {AbortController | null} */
+    let menuAbort = null;
     /** @type {string[]} */
     const held = [];
     let heldDropped = 0;
@@ -497,6 +590,13 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const isVisible = (proc) => focused === null || focused.has(proc.name);
+    const matchesFilter = (rawLine) => logFilter === null || logFilter.test(rawLine);
+
+    const clearScreen = () => {
+      if (!terminal) return;
+      output.write("\x1b[2J\x1b[3J\x1b[H");
+      info("Terminal limpo, novas mensagens aparecerão abaixo.");
+    };
 
     /** Retrato dos processos para o `ls`. @returns {import("./dev-status.mjs").StatusSnapshot} */
     const snapshot = () => ({
@@ -514,27 +614,38 @@ export function superviseCommands(descriptors, opts = {}) {
         branchAtStart: p.branchAtStart,
         activity: p.activity,
         hidden: !isVisible(p),
-        hosts: p.hosts.map(({ url, label }) => ({ url, label })),
-        ready: p.ready,
+        listening: p.listening,
+        hadPort: p.hadPort,
+        watcherIdle: p.watcherIdle,
       })),
       addable: addable(),
     });
 
-    /** Saída do servidor: mostra se estiver em foco; senão guarda para o refoco. */
-    const printServer = (proc, text) => {
+    /** Saída do servidor: mostra se estiver em foco e casar com o filtro; se oculto pelo focus, guarda para o refoco. */
+    const printServer = (proc, text, rawLine = text) => {
       if (isVisible(proc)) {
-        print(text);
+        if (matchesFilter(rawLine)) print(text);
         return;
       }
-      proc.hidden.push(text);
+      proc.hidden.push({ text, raw: rawLine });
       if (proc.hidden.length > HIDDEN_BUFFER_LINES) {
         proc.hidden.shift();
         proc.hiddenDropped += 1;
       }
     };
 
-    const basePrompt = () =>
-      focused === null ? "dev> " : `dev[${[...focused].join(",")}]> `;
+    const basePrompt = () => {
+      const parts = [];
+      if (focused !== null) parts.push([...focused].join(","));
+      if (logFilter !== null) {
+        const label =
+          logFilter.label.length > 24
+            ? `${logFilter.label.slice(0, 21)}…`
+            : logFilter.label;
+        parts.push(`filter: ${label}`);
+      }
+      return parts.length === 0 ? "dev> " : `dev[${parts.join(" | ")}]> `;
+    };
     const refreshPrompt = () => {
       if (rl && terminal) {
         rl.setPrompt(paint(90, basePrompt()));
@@ -544,13 +655,37 @@ export function superviseCommands(descriptors, opts = {}) {
     /** Mostra o que um repo imprimiu enquanto estava oculto. */
     const replayHidden = (proc) => {
       if (proc.hidden.length === 0) return;
-      const lines = proc.hidden.splice(0);
+      const entries = proc.hidden.splice(0);
       const dropped = proc.hiddenDropped;
       proc.hiddenDropped = 0;
+      const visible = entries.filter((e) => matchesFilter(e.raw));
+      if (visible.length === 0) return;
       const title = dropped
-        ? `${proc.name}: últimas ${lines.length} linhas enquanto oculto (${dropped} mais antigas descartadas)`
-        : `${proc.name}: ${lines.length} linha${lines.length === 1 ? "" : "s"} enquanto oculto`;
-      block(title, () => lines.forEach((l) => print(l)));
+        ? `${proc.name}: últimas ${visible.length} linhas enquanto oculto (${dropped} mais antigas descartadas)`
+        : `${proc.name}: ${visible.length} linha${visible.length === 1 ? "" : "s"} enquanto oculto`;
+      block(title, () => visible.forEach((e) => print(e.text)));
+    };
+
+    /** @param {string} rawArg trecho após o comando `filter` */
+    const setFilter = (rawArg) => {
+      const trimmed = rawArg.trim();
+      if (trimmed === "") {
+        info(
+          logFilter === null
+            ? 'Nenhum filtro ativo. Use "filter <texto>" ou "filter /regex/" (ex.: "filter error").'
+            : `Filtro ativo: "${logFilter.label}". Use "filter off" para limpar.`,
+        );
+        return;
+      }
+      const parsed = parseLogFilter(trimmed);
+      if ("error" in parsed) {
+        warn(parsed.error);
+        return;
+      }
+      logFilter = parsed.filter;
+      refreshPrompt();
+      if (logFilter === null) act("filtro removido, mostrando todos os novos logs.");
+      else act(`filtrando novos logs por "${logFilter.label}" ("filter off" remove).`);
     };
 
     /** @param {string[]} targets */
@@ -593,98 +728,61 @@ export function superviseCommands(descriptors, opts = {}) {
       wasHidden.filter((p) => isVisible(p)).forEach(replayHidden);
     };
 
-    /**
-     * Detecção de host: uma consulta ao SO por vez para o hub todo, juntando os
-     * servidores que pediram. Durante o boot, cada linha de log pede consulta
-     * (no máximo uma a cada `throttleMs`, mais uma final `idleMs` depois do
-     * último log); o servidor sai do boot quando as portas repetem em duas
-     * consultas seguidas ou passa `bootWindowMs`. O `ls` consulta na hora.
-     */
-    const hostScan = {
-      /** @type {Set<any>} */ wanted: new Set(),
-      /** @type {Promise<void>} */ chain: Promise.resolve(),
-      lastAt: 0,
-      /** @type {NodeJS.Timeout | null} */ timer: null,
-      /** @type {NodeJS.Timeout | null} */ idleTimer: null,
-    };
-
-    const applyHosts = (proc, ports) => {
-      const cfg = proc.hostConfig ?? {};
-      const ignore = new Set((cfg.ignore ?? []).map(Number));
-      proc.hosts = ports
-        .filter((hp) => !ignore.has(hp.port))
-        .map((hp) => ({
-          url: `http://${hp.host}:${hp.port}`,
-          label: cfg.labels?.[hp.port] ?? null,
-          port: hp.port,
-        }));
-      if (proc.hosts.length && !proc.ready) {
-        proc.ready = true;
-        const list = proc.hosts.map((h) => (h.label ? `${h.label} ${h.url}` : h.url));
-        ok(`${proc.name} no ar em ${list.join(", ")}.`);
-      }
-      if (!proc.bootDone) {
-        const key = proc.hosts.map((h) => h.port).join(",");
-        const stable = key !== "" && key === proc.lastPorts;
-        if (stable || Date.now() - proc.startedAt > hostTimings.bootWindowMs) proc.bootDone = true;
-        proc.lastPorts = key;
-      }
-    };
-
-    /** Consulta já os servidores dados (rodando), em fila com as outras. */
-    const scanHosts = (list) => {
-      const run = async () => {
-        const targets = list
-          .filter((p) => p.child)
-          .map((p) => ({ proc: p, child: p.child }));
-        if (targets.length === 0) return;
-        hostScan.lastAt = Date.now();
-        let result = new Map();
-        try {
-          result = await probeServers(targets.map((t) => t.child.pid));
-        } catch {
-          result = new Map();
-        }
-        for (const { proc, child } of targets) {
-          if (proc.child === child) applyHosts(proc, result.get(child.pid) ?? []);
-        }
-      };
-      hostScan.chain = hostScan.chain.then(run, run);
-      return hostScan.chain;
-    };
-
-    const scheduleHostScan = () => {
-      if (hostScan.timer) return;
-      const wait = Math.max(0, hostScan.lastAt + hostTimings.throttleMs - Date.now());
-      hostScan.timer = setTimeout(() => {
-        hostScan.timer = null;
-        const list = [...hostScan.wanted];
-        hostScan.wanted.clear();
-        scanHosts(list).then(() => {
-          if (hostScan.wanted.size) scheduleHostScan();
-        });
-      }, wait);
-      hostScan.timer.unref?.();
-    };
-
-    const requestHostScan = (proc) => {
-      if (proc.bootDone || !proc.child) return;
-      if (Date.now() - proc.startedAt > hostTimings.bootWindowMs) {
-        proc.bootDone = true;
+    const applyProbe = (proc, entry) => {
+      const listening = typeof entry === "boolean" ? entry : Boolean(entry?.listening);
+      const watcher = typeof entry === "object" && entry !== null ? entry.watcher : undefined;
+      proc.listening = listening;
+      if (listening) {
+        proc.hadPort = true;
+        proc.watcherIdle = false;
         return;
       }
-      hostScan.wanted.add(proc);
-      scheduleHostScan();
-      // Depois do último log ainda pode abrir porta: uma consulta final.
-      if (hostScan.idleTimer) clearTimeout(hostScan.idleTimer);
-      hostScan.idleTimer = setTimeout(() => {
-        hostScan.idleTimer = null;
-        scanHosts(procs.filter((p) => p.child && !p.bootDone));
-      }, hostTimings.idleMs);
-      hostScan.idleTimer.unref?.();
+      if (watcher === "active") {
+        proc.hadWatcherChild = true;
+        proc.watcherIdle = false;
+      } else if (watcher === "idle") {
+        const gracePassed =
+          proc.hadWatcherChild ||
+          proc.hadPort ||
+          (proc.startedAt !== null && Date.now() - proc.startedAt >= watcherGraceMs);
+        proc.watcherIdle = gracePassed;
+      } else {
+        proc.watcherIdle = false;
+      }
+    };
+
+    /** Consulta sob demanda o estado dos servidores ativos no SO (usada no `ls`). */
+    const refreshServerStates = async () => {
+      const targets = procs
+        .filter((p) => p.child)
+        .map((p) => ({ proc: p, child: p.child }));
+      if (targets.length === 0) return;
+      let result = new Map();
+      try {
+        result = await probeServers(targets.map((t) => t.child.pid));
+      } catch {
+        result = new Map();
+      }
+      for (const { proc, child } of targets) {
+        if (proc.child === child) {
+          applyProbe(proc, result.get(child.pid) ?? { listening: false, watcher: "none" });
+        }
+      }
+    };
+
+    const maybeExitWhenAllStopped = () => {
+      if (
+        exitWhenAllStopped &&
+        !shuttingDown &&
+        tasks.size === 0 &&
+        procs.every((p) => !p.child && !p.busy)
+      ) {
+        finish(false);
+      }
     };
 
     const start = (proc) => {
+      if (proc.removed || shuttingDown) return;
       if (proc.child) {
         warn(`${proc.name} já está rodando (pid ${proc.child.pid}).`);
         return;
@@ -695,10 +793,10 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.crashed = false;
       proc.starts += 1;
       proc.startedAt = Date.now();
-      proc.hosts = [];
-      proc.ready = false;
-      proc.bootDone = false;
-      proc.lastPorts = null;
+      proc.listening = false;
+      proc.hadPort = false;
+      proc.watcherIdle = false;
+      proc.hadWatcherChild = false;
       try {
         proc.branchAtStart = branchOf(proc.cwd);
       } catch {
@@ -716,9 +814,7 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.status = "running";
 
       const emit = (line) => {
-        printServer(proc, `${proc.prefix} ${line}`);
-        // O log não é lido para achar host: só avisa que vale olhar as portas.
-        requestHostScan(proc);
+        printServer(proc, `${proc.prefix} ${line}`, line);
       };
       const out = createLineSplitter(emit);
       const err = createLineSplitter(emit);
@@ -728,8 +824,7 @@ export function superviseCommands(descriptors, opts = {}) {
         fail(`${proc.name}: falha ao iniciar (${e.message}).`);
       });
       child.on("close", (code, signal) => {
-        proc.bootDone = true;
-        proc.hosts = [];
+        proc.listening = false;
         out.flush();
         err.flush();
         proc.child = null;
@@ -750,20 +845,14 @@ export function superviseCommands(descriptors, opts = {}) {
         const waiters = proc.waiters.splice(0);
         waiters.forEach((w) => w());
 
-        if (proc.restartAfterStop && !shuttingDown) {
+        if (proc.restartAfterStop && !shuttingDown && !proc.removed) {
           proc.restartAfterStop = false;
           start(proc);
           return;
         }
         proc.restartAfterStop = false;
 
-        if (
-          exitWhenAllStopped &&
-          !shuttingDown &&
-          procs.every((p) => !p.child)
-        ) {
-          finish(false);
-        }
+        maybeExitWhenAllStopped();
       });
     };
 
@@ -801,9 +890,11 @@ export function superviseCommands(descriptors, opts = {}) {
      * @param {NodeJS.ProcessEnv} [extraEnv]
      * @returns {Promise<number>} exit code
      */
-    const runTask = (target, command, extraEnv = {}) =>
-      new Promise((done) => {
-        const child = spawn(command, {
+    const runTask = (target, command, extraEnv = {}) => {
+      /** @type {import("node:child_process").ChildProcess | null} */
+      let child = null;
+      const promise = new Promise((done) => {
+        child = spawn(command, {
           cwd: target.cwd,
           env: { ...target.env, ...extraEnv },
           shell: true,
@@ -811,7 +902,6 @@ export function superviseCommands(descriptors, opts = {}) {
           windowsHide: true,
           detached: process.platform !== "win32",
         });
-        tasks.add(child);
         const emit = (line) => print(`${target.prefix} ${line}`);
         const out = createLineSplitter(emit);
         const err = createLineSplitter(emit);
@@ -823,10 +913,33 @@ export function superviseCommands(descriptors, opts = {}) {
         child.on("close", (code) => {
           out.flush();
           err.flush();
-          tasks.delete(child);
+          if (child) tasks.delete(child);
           done(code ?? 1);
+          maybeExitWhenAllStopped();
         });
       });
+      if (child) tasks.set(child, promise);
+      return promise;
+    };
+
+    /**
+     * Mata uma task avulsa (`install`) e aguarda o encerramento.
+     * @param {import("node:child_process").ChildProcess} child
+     * @param {Promise<number>} donePromise
+     * @param {{ force?: boolean }} [stopOpts]
+     */
+    const stopTask = (child, donePromise, { force = false } = {}) => {
+      if (!child.pid) return donePromise;
+      killProcessTree(child.pid, { force });
+      if (process.platform !== "win32" && !force) {
+        const timer = setTimeout(
+          () => killProcessTree(child.pid, { force: true }),
+          killTimeoutMs,
+        );
+        donePromise.then(() => clearTimeout(timer));
+      }
+      return donePromise;
+    };
 
     /**
      * Repo do dev (processo) ou de fora dele (só para tarefas avulsas).
@@ -887,27 +1000,8 @@ export function superviseCommands(descriptors, opts = {}) {
       } finally {
         proc.busy = false;
         proc.activity = null;
+        maybeExitWhenAllStopped();
       }
-    };
-
-    /** Suítes de teste em paralelo (CI=1), sem parar os servidores. @param {string[]} repos */
-    const runTests = async (repos) => {
-      const runs = [];
-      for (const name of repos) {
-        const command = ops?.testCommand?.(name) ?? null;
-        const target = taskTarget(name);
-        if (!command || !target) {
-          warn(`${name}: sem suíte de testes, pulando.`);
-          continue;
-        }
-        act(`${name}: ${command}`);
-        runs.push(runTask(target, command, { CI: "1" }).then((code) => ({ name, code })));
-      }
-      const results = await Promise.all(runs);
-      if (shuttingDown) return;
-      results.forEach(({ name, code }) =>
-        code === 0 ? ok(`${name}: testes passaram.`) : fail(`${name}: testes falharam (código ${code}).`),
-      );
     };
 
     /** Dá um tick para o aviso aparecer antes de uma operação síncrona de git. */
@@ -915,9 +1009,22 @@ export function superviseCommands(descriptors, opts = {}) {
 
     const hintDependencyChanges = (changed) => {
       if (!changed?.length) return;
-      warn(
-        `dependências mudaram em ${changed.join(", ")}: rode "install ${changed.join(" ")}" (para, instala e sobe de novo).`,
-      );
+      const installable = [];
+      const denoOnly = [];
+      for (const name of changed) {
+        if (ops?.installCommand?.(name)) installable.push(name);
+        else denoOnly.push(name);
+      }
+      if (installable.length) {
+        warn(
+          `dependências mudaram em ${installable.join(", ")}: rode "install ${installable.join(" ")}" (para, instala e sobe de novo).`,
+        );
+      }
+      if (denoOnly.length) {
+        warn(
+          `configuração Deno mudou em ${denoOnly.join(", ")}: rode "rs ${denoOnly.join(" ")}" para reiniciar.`,
+        );
+      }
     };
 
     /**
@@ -956,14 +1063,14 @@ export function superviseCommands(descriptors, opts = {}) {
     /** Repos do workspace que cada operação aceita além dos do dev. @param {string} action */
     const poolFor = (action) => {
       const list =
-        action === "install" || action === "test"
+        action === "install"
           ? ops?.packageRepos?.()
           : ops?.gitRepos?.();
       return list ?? names;
     };
 
     /**
-     * Mesmos comandos do hub fora do dev (`yarn install`, `yarn sync`…).
+     * Mesmos comandos do hub fora do dev (`yarn install`, `yarn pull`…).
      * @param {string} action
      * @param {string[]} args
      */
@@ -1026,10 +1133,6 @@ export function superviseCommands(descriptors, opts = {}) {
           }
           return;
         }
-        if (action === "test") {
-          await runTests(matched);
-          return;
-        }
 
         act(`${opRunning}…`);
         await yieldToOutput();
@@ -1041,10 +1144,6 @@ export function superviseCommands(descriptors, opts = {}) {
         block(opRunning, () => {
           if (action === "pull") result = ops.pull(matched, log);
           else if (action === "switch") result = ops.checkout(params[0], matched, log);
-          else if (action === "sync") result = ops.sync(params[0], matched, log);
-          else if (action === "create-branch") {
-            result = ops.createBranch?.(params[0], params[1], matched, log);
-          } else if (action === "open") result = ops.open?.(matched, log);
         });
         hintDependencyChanges(result?.depsChanged);
       } catch (e) {
@@ -1124,10 +1223,13 @@ export function superviseCommands(descriptors, opts = {}) {
         const proc = byName.get(name);
         if (!proc) continue;
         if (proc.busy) {
-          warn(`${name}: install em andamento, aguarde.`);
+          warn(`${name}: ${proc.activity ?? "install"} em andamento, aguarde.`);
           continue;
         }
         act(`removendo ${name} do dev…`);
+        proc.removed = true;
+        proc.busy = true;
+        proc.activity = "removendo";
         proc.restartAfterStop = false;
         await stop(proc);
         const i = procs.indexOf(proc);
@@ -1145,36 +1247,51 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
-    /** Status completo (processo, git, deps) no próprio terminal. */
-    const printStatus = () => {
+    /** Coleta SO e Git/deps em paralelo e imprime o status completo no próprio terminal. */
+    const showStatus = async () => {
+      const [, entries] = await Promise.all([
+        refreshServerStates().catch(() => {}),
+        Promise.all(
+          procs.map(async (p) => {
+            try {
+              return /** @type {[string, import("./dev-status.mjs").RepoInfo | null]} */ ([
+                p.name,
+                await repoInfo(p.cwd),
+              ]);
+            } catch {
+              return /** @type {[string, null]} */ ([p.name, null]);
+            }
+          }),
+        ),
+      ]);
+      if (shuttingDown || finished) return;
       const snap = snapshot();
-      const infos = new Map(
-        procs.map((p) => {
-          try {
-            return [p.name, repoInfo(p.cwd)];
-          } catch {
-            return [p.name, null];
-          }
-        }),
-      );
-      formatStatusLines(snap, infos, {
-        color,
-        now: Date.now(),
-        bootWindowMs: hostTimings.bootWindowMs,
-      }).forEach((l) => print(l));
+      const infos = new Map(entries);
+      block("Status dos Servidores", () => {
+        formatStatusLines(snap, infos, {
+          color,
+          now: Date.now(),
+          bootWindowMs,
+        }).forEach((l) => print(l));
+      });
     };
 
-    const shutdown = async () => {
+    const shutdown = async ({ interrupted = true } = {}) => {
+      shutdownInterrupted = shutdownInterrupted || interrupted;
       if (shuttingDown) {
         warn("forçando encerramento…");
         procs.forEach((p) => p.child && killProcessTree(p.child.pid, { force: true }));
+        for (const child of tasks.keys()) killProcessTree(child.pid, { force: true });
         return;
       }
       shuttingDown = true;
+      menuAbort?.abort();
       act("parando todos os servidores…");
-      tasks.forEach((t) => killProcessTree(t.pid));
-      await Promise.all(procs.map((p) => stop(p)));
-      finish(true);
+      const taskStops = [...tasks.entries()].map(([child, donePromise]) =>
+        stopTask(child, donePromise),
+      );
+      await Promise.all([...procs.map((p) => stop(p)), ...taskStops]);
+      finish(shutdownInterrupted);
     };
 
     const handleLine = (line) => {
@@ -1205,11 +1322,7 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         }
         case "status":
-          // Portas consultadas na hora: mostra o que está aberto agora.
-          scanHosts(procs.filter((p) => p.child)).then(
-            () => block("Status dos Servidores", printStatus),
-            () => block("Status dos Servidores", printStatus),
-          );
+          showStatus();
           return;
         case "add":
           addRepos(targets);
@@ -1220,21 +1333,14 @@ export function superviseCommands(descriptors, opts = {}) {
         case "focus":
           setFocus(targets);
           return;
-        case "quit":
-          shutdown();
+        case "filter":
+          setFilter(String(line).trim().replace(/^\S+\s*/, ""));
           return;
-        case "branches":
-          if (!ops) warn('"branches" não está disponível aqui.');
-          else {
-            const { matched, errors } = resolveRepoTargets(
-              targets.length ? targets : ["all"],
-              poolFor("branches"),
-            );
-            errors.forEach((e) => warn(e));
-            if (matched.length) {
-              block("branches", () => ops.branches(matched, (l) => print(`  ${l}`)));
-            }
-          }
+        case "clear":
+          clearScreen();
+          return;
+        case "quit":
+          shutdown({ interrupted: false });
           return;
         default:
           break;
@@ -1288,7 +1394,7 @@ export function superviseCommands(descriptors, opts = {}) {
         const proc = byName.get(name);
         if (!proc) continue;
         if (proc.busy) {
-          warn(`${name}: install em andamento, aguarde.`);
+          warn(`${name}: ${proc.activity ?? "install"} em andamento, aguarde.`);
           continue;
         }
         if (action === "start") {
@@ -1308,18 +1414,21 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const onSignal = () => {
-      shutdown();
+      shutdown({ interrupted: true });
     };
     const onExit = () => {
       procs.forEach(
         (p) => p.child && killProcessTree(p.child.pid, { force: true, sync: true }),
       );
-      tasks.forEach((t) => killProcessTree(t.pid, { force: true, sync: true }));
+      for (const child of tasks.keys()) {
+        killProcessTree(child.pid, { force: true, sync: true });
+      }
     };
 
     const finish = (interrupted) => {
       if (finished) return;
       finished = true;
+      menuAbort?.abort();
       if (handleProcessSignals) {
         process.off("SIGINT", onSignal);
         process.off("SIGTERM", onSignal);
@@ -1342,7 +1451,6 @@ export function superviseCommands(descriptors, opts = {}) {
     }
     process.on("exit", onExit);
 
-    /** @param {string[]} [history] histórico do prompt anterior, ao reabrir */
     /**
      * Abre o menu de repos sobre o mesmo readline do `dev>` (o menu toma as
      * teclas enquanto está aberto); segura a saída dos servidores e mostra
@@ -1355,38 +1463,35 @@ export function superviseCommands(descriptors, opts = {}) {
      */
     const chooseRepos = async (candidates, message, pickOpts) => {
       if (!pickRepos || menuOpen || candidates.length === 0) return null;
+      const controller = new AbortController();
+      menuAbort = controller;
       menuOpen = true;
       try {
-        return await pickRepos(candidates, message, pickOpts);
+        return await pickRepos(candidates, message, {
+          ...pickOpts,
+          signal: controller.signal,
+        });
       } catch {
         return null;
       } finally {
+        if (menuAbort === controller) menuAbort = null;
         menuOpen = false;
         const lines = held.splice(0);
         const dropped = heldDropped;
         heldDropped = 0;
-        if (dropped) info(`${dropped} linhas de log descartadas enquanto o menu estava aberto.`);
-        lines.forEach((l) => print(l));
-        if (rl && terminal && lines.length === 0 && !dropped) rl.prompt();
+        if (!shuttingDown && !finished) {
+          if (dropped) info(`${dropped} linhas de log descartadas enquanto o menu estava aberto.`);
+          lines.forEach((l) => print(l));
+          if (rl && terminal && lines.length === 0 && !dropped) rl.prompt();
+        }
       }
     };
 
-    /** Tab: comandos na primeira palavra, repos depois. @param {string} line */
-    const completer = (line) => {
-      const tokens = line.split(/\s+/);
-      const last = tokens[tokens.length - 1] ?? "";
-      const pool =
-        tokens.length <= 1
-          ? Object.keys(COMMAND_ALIASES)
-          : COMMAND_ALIASES[tokens[0].toLowerCase()] === "add"
-            ? addable()
-            : REPO_OPS.has(COMMAND_ALIASES[tokens[0].toLowerCase()]) ||
-                COMMAND_ALIASES[tokens[0].toLowerCase()] === "branches"
-              ? [...new Set([...names, ...poolFor(COMMAND_ALIASES[tokens[0].toLowerCase()]), "all"])]
-              : [...names, "all"];
-      const hits = pool.filter((c) => c.startsWith(last));
-      return [hits.length ? hits : pool, last];
-    };
+    const completer = createCompleter({
+      names: () => names,
+      addable,
+      poolFor,
+    });
 
     rl = readline.createInterface({
       input,
@@ -1402,7 +1507,7 @@ export function superviseCommands(descriptors, opts = {}) {
     rl.on("close", () => {
       // Ctrl+D / fim do stdin num TTY: trata como "q". Sem TTY (stdin fechado
       // de cara, ex.: task sem terminal) os servidores seguem rodando.
-      if (!finished && terminal) shutdown();
+      if (!finished && terminal) shutdown({ interrupted: false });
     });
 
     procs.forEach((p) => start(p));
@@ -1417,13 +1522,8 @@ export function superviseCommands(descriptors, opts = {}) {
  * @typedef {{
  *   installCommand: (repo: string) => string | null,
  *   markInstalled?: (repo: string) => void,
- *   branches: (repos: string[], log: (line: string) => void) => unknown,
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
- *   sync: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
- *   createBranch?: (newBranch: string, source: string, repos: string[], log: (line: string) => void) => RepoOpResult,
- *   open?: (repos: string[], log: (line: string) => void) => unknown,
- *   testCommand?: (repo: string) => string | null,
  *   taskTarget?: (repo: string) => { name: string, cwd: string, env: NodeJS.ProcessEnv } | null,
  *   gitRepos?: () => string[],
  *   packageRepos?: () => string[],
@@ -1503,10 +1603,10 @@ export function reposWithDependencyChanges(before, root) {
 
 /**
  * Operações de repo que o supervisor expõe: as mesmas funções dos comandos
- * do hub (`yarn install`, `yarn sync`…), com saída no terminal do dev.
+ * do hub (`yarn install`, `yarn pull`…), com saída no terminal do dev.
  *
  * @param {string} root
- * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[], testCommandByRepo?: Record<string, string> }} [config]
+ * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[] }} [config]
  * @returns {RepoOps}
  */
 export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, ignore: [] }) {
@@ -1520,26 +1620,12 @@ export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, igno
     installCommand: (repo) =>
       reposNeedingYarnInstall([repo], root).length > 0 ? "yarn" : null,
     markInstalled: (repo) => markDependenciesInstalled(path.join(root, repo)),
-    branches: (repos, log) => listBranches({ repos, reposRoot: root, log }),
     pull: (repos, log) =>
       trackDeps(repos, () => pullRepos({ repos, reposRoot: root, log })),
     checkout: (branch, repos, log) =>
       trackDeps(repos, () =>
         checkoutRepos({ branch, repos, reposRoot: root, log }),
       ),
-    sync: (branch, repos, log) =>
-      trackDeps(repos, () => syncRepos({ branch, repos, reposRoot: root, log })),
-    createBranch: (newBranch, sourceBranch, repos, log) =>
-      createBranchRepos({ newBranch, sourceBranch, repos, reposRoot: root, log }),
-    open: (repos, log) => {
-      const r = activateRepos(repos, root);
-      log(`Source Control: ${r.activated.join(", ") || "nenhum"} (lista substituída).`);
-      if (r.skipped.length) log(`ignorados (não são git): ${r.skipped.join(", ")}`);
-      if (r.failed.length) log(`falharam: ${r.failed.join(", ")}`);
-      log("Repos removidos da lista só somem do painel após Reload Window.");
-      return r;
-    },
-    testCommand: (repo) => resolveTestCommand(repo, config, root),
     taskTarget: (repo) => {
       const [d] = buildParallelCommands([{ repo, command: "" }], config, root);
       return d ? { name: repo, cwd: d.cwd, env: d.env } : null;
@@ -1561,7 +1647,6 @@ export function runDevSupervised(entries, config, root = ROOT, opts = {}) {
   return superviseCommands(descriptors, {
     ops: buildRepoOps(root, config),
     catalog: buildDevCatalog(config, root),
-    hostTimings: config.hostDetection,
     ...opts,
   });
 }
