@@ -182,4 +182,31 @@ describe("isWatcherCommand / isAuxiliaryCommand / watcherStates", () => {
     );
     assert.equal(watcherStates([10], table).get(10), "idle");
   });
+
+  it("reconhece watchers e auxiliares na saída do ps (Unix, sem aspas) quando há espaços no caminho", () => {
+    for (const cmd of [
+      "/Users/dev/my projects/.nvm/bin/node /Users/dev/my projects/app/node_modules/ts-node-dev/lib/bin.js --respawn source/server.ts",
+      "node /Users/dev/my projects/app/node_modules/.bin/tsnd --respawn source/server.ts",
+      "node /Users/dev/my projects/app/node_modules/tsx/dist/cli.mjs watch /Users/dev/my projects/app/src/index.ts",
+      "/Users/dev/my projects/app/node_modules/.bin/nodemon src/index.js",
+    ]) {
+      assert.equal(isWatcherCommand(cmd), true, `deveria reconhecer watcher com espaços: ${cmd}`);
+    }
+
+    for (const cmd of [
+      "/bin/sh -c /Users/dev/my projects/app/node_modules/.bin/tsnd source/server.ts",
+      "node -r /Users/dev/my projects/tmp/ts-node-dev-hook.js /Users/dev/my projects/app/node_modules/ts-node-dev/lib/wrap.js source/server.ts",
+      "node /Users/dev/my projects/app/node_modules/tsx/dist/cli.mjs /Users/dev/my projects/app/src/one-off.ts",
+      "node /Users/dev/my projects/app/node_modules/typescript/lib/tsc.js --watch",
+    ]) {
+      assert.equal(isWatcherCommand(cmd), false, `NÃO deveria reconhecer como watcher: ${cmd}`);
+    }
+
+    assert.equal(
+      isAuxiliaryCommand(
+        "/Users/dev/my projects/app/node_modules/@esbuild/darwin-arm64/bin/esbuild --service=0.21.5 --ping",
+      ),
+      true,
+    );
+  });
 });

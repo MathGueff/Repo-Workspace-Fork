@@ -183,6 +183,80 @@ function exeName(token) {
   return base.toLowerCase().replace(/\.(?:exe|cmd|bat|ps1)$/, "");
 }
 
+const KNOWN_EXES = new Set([
+  ...SHELL_EXES,
+  "env",
+  "node",
+  "nodejs",
+  "tsnd",
+  "ts-node-dev",
+  "node-dev",
+  "nodemon",
+  "tsx",
+  "conhost",
+  "esbuild",
+]);
+
+const IS_FS_PATH = /^(?:\/|\.\.?[\\/]|~[\\/]|file:\/\/|[A-Za-z]:[\\/])/;
+const STARTS_NEW_ARG = /^(?:-|\/|file:\/\/|[A-Za-z]:[\\/])/;
+const COMPLETE_SCRIPT_OR_BIN =
+  /(?:\.(?:[cm]?[jt]s|json|node|wasm)|\/\.bin\/(?:tsnd|ts-node-dev|node-dev|nodemon|tsx))$/i;
+
+/**
+ * Recompõe o executável inicial quando `ps` no Unix removeu as aspas de um
+ * caminho com espaços (ex.: `/Users/dev/my projects/bin/node`).
+ *
+ * @param {string[]} tokens
+ * @param {number} start
+ * @returns {{ exe: string, nextIdx: number }}
+ */
+function consumeExecutable(tokens, start) {
+  let current = tokens[start];
+  let end = start;
+  if (
+    (current.includes("/") || current.includes("\\")) &&
+    !KNOWN_EXES.has(exeName(current))
+  ) {
+    for (let k = start + 1; k < tokens.length; k += 1) {
+      if (STARTS_NEW_ARG.test(tokens[k])) break;
+      const candidate = `${current} ${tokens[k]}`;
+      current = candidate;
+      if (KNOWN_EXES.has(exeName(candidate))) {
+        end = k;
+        break;
+      }
+    }
+    if (end === start) current = tokens[start];
+  }
+  return { exe: exeName(current), nextIdx: end + 1 };
+}
+
+/**
+ * Recompõe um argumento de caminho de script/módulo não entre aspas dividido
+ * por espaços na saída do `ps` (Unix).
+ *
+ * @param {string[]} tokens
+ * @param {number} start
+ * @returns {{ value: string, endIdx: number }}
+ */
+function consumePathToken(tokens, start) {
+  let current = tokens[start] ?? "";
+  let end = start;
+  if (IS_FS_PATH.test(current) && !COMPLETE_SCRIPT_OR_BIN.test(current)) {
+    for (let k = start + 1; k < tokens.length; k += 1) {
+      if (STARTS_NEW_ARG.test(tokens[k])) break;
+      const candidate = `${current} ${tokens[k]}`;
+      current = candidate;
+      if (COMPLETE_SCRIPT_OR_BIN.test(candidate)) {
+        end = k;
+        break;
+      }
+    }
+    if (end === start) current = tokens[start] ?? "";
+  }
+  return { value: current, endIdx: end };
+}
+
 /**
  * Processo auxiliar do SO/ferramenta que não conta como instância viva da
  * aplicação supervisionada (ex.: `conhost.exe` no Windows ou daemon `--service`
@@ -194,9 +268,11 @@ function exeName(token) {
 export function isAuxiliaryCommand(command) {
   const tokens = tokenizeCommand(command);
   if (tokens.length === 0) return false;
-  const exe = exeName(tokens[0]);
+  const { exe, nextIdx } = consumeExecutable(tokens, 0);
   if (exe === "conhost") return true;
-  if (exe === "esbuild" && tokens.slice(1).some((t) => t.startsWith("--service"))) return true;
+  if (exe === "esbuild" && tokens.slice(nextIdx).some((t) => t.startsWith("--service"))) {
+    return true;
+  }
   return false;
 }
 
@@ -215,32 +291,34 @@ export function isWatcherCommand(command) {
   if (tokens.length === 0) return false;
 
   let i = 0;
-  if (exeName(tokens[i]) === "env") {
-    i += 1;
+  let first = consumeExecutable(tokens, i);
+  if (first.exe === "env") {
+    i = first.nextIdx;
     while (
       i < tokens.length &&
       (tokens[i].startsWith("-") || /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[i]))
     ) {
       i += 1;
     }
+    if (i >= tokens.length) return false;
+    first = consumeExecutable(tokens, i);
   }
-  if (i >= tokens.length) return false;
 
-  const exe = exeName(tokens[i]);
+  const { exe, nextIdx } = first;
   if (SHELL_EXES.has(exe)) return false;
   if (exe === "tsnd" || exe === "ts-node-dev" || exe === "node-dev" || exe === "nodemon") {
     return true;
   }
   if (exe === "tsx") {
-    const dashDash = tokens.indexOf("--", i + 1);
-    const slice = tokens.slice(i + 1, dashDash === -1 ? undefined : dashDash);
+    const dashDash = tokens.indexOf("--", nextIdx);
+    const slice = tokens.slice(nextIdx, dashDash === -1 ? undefined : dashDash);
     return slice.includes("watch");
   }
   if (exe !== "node" && exe !== "nodejs") return false;
 
   let entry = "";
   let entryIdx = -1;
-  for (let j = i + 1; j < tokens.length; j += 1) {
+  for (let j = nextIdx; j < tokens.length; j += 1) {
     const tok = tokens[j];
     if (
       tok === "--watch" ||
@@ -252,17 +330,23 @@ export function isWatcherCommand(command) {
     }
     if (NODE_EVAL_FLAGS.has(tok)) return false;
     if (NODE_FLAGS_WITH_ARG.has(tok)) {
-      j += 1;
+      if (j + 1 < tokens.length) {
+        j = consumePathToken(tokens, j + 1).endIdx;
+      }
       continue;
     }
     if (tok === "--") {
-      entry = tokens[j + 1] ?? "";
-      entryIdx = j + 1;
+      if (j + 1 < tokens.length) {
+        const parsed = consumePathToken(tokens, j + 1);
+        entry = parsed.value;
+        entryIdx = parsed.endIdx;
+      }
       break;
     }
     if (tok.startsWith("-")) continue;
-    entry = tok;
-    entryIdx = j;
+    const parsed = consumePathToken(tokens, j);
+    entry = parsed.value;
+    entryIdx = parsed.endIdx;
     break;
   }
   if (!entry) return false;
