@@ -29,6 +29,7 @@ const fit = (text, width) => {
  *   preselected?: Set<string>,
  *   min?: number,
  *   color?: boolean,
+ *   signal?: AbortSignal,
  * }} opts
  * @returns {Promise<string[] | null>} null = cancelado
  */
@@ -40,8 +41,11 @@ export function terminalMultiselect({
   preselected = new Set(),
   min = 1,
   color = true,
+  signal,
 }) {
+  if (signal?.aborted) return Promise.resolve(null);
   return new Promise((resolve) => {
+    let closed = false;
     const paint = (code, text) => (color ? `\x1b[${code}m${text}\x1b[0m` : text);
     const saved = input.listeners("keypress");
     saved.forEach((l) => input.removeListener("keypress", /** @type {any} */ (l)));
@@ -89,6 +93,9 @@ export function terminalMultiselect({
 
     /** @param {string[] | null} result */
     const finish = (result) => {
+      if (closed) return;
+      closed = true;
+      signal?.removeEventListener("abort", onAbort);
       input.removeListener("keypress", onKey);
       saved.forEach((l) => input.on("keypress", /** @type {any} */ (l)));
       clear();
@@ -99,6 +106,8 @@ export function terminalMultiselect({
       if (color) output.write("\x1b[?25h");
       resolve(result);
     };
+
+    const onAbort = () => finish(null);
 
     /** @param {string | undefined} str @param {{ name?: string, ctrl?: boolean } | undefined} key */
     const onKey = (str, key = {}) => {
@@ -125,6 +134,7 @@ export function terminalMultiselect({
     };
 
     if (color) output.write("\x1b[?25l");
+    signal?.addEventListener("abort", onAbort, { once: true });
     input.on("keypress", onKey);
     render();
   });

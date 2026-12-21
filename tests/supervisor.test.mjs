@@ -998,4 +998,25 @@ describe("superviseCommands: comandos do hub", () => {
     input.write("q\n");
     await done;
   });
+
+  it("shutdown aguarda encerramento de tasks avulsas (ex.: test/install) em andamento", async () => {
+    // Task que fica viva até ser morta pelo shutdown (modo serve do fake-dev-server).
+    const longTaskCmd = `"${process.execPath}" "${fixture}"`;
+    const { ops } = fakeOps({
+      packageRepos: () => ["alpha", "zeta"],
+      testCommand: () => longTaskCmd,
+      taskTarget: (repo) => ({ name: repo, cwd: here, env: { ...process.env, FAKE_NAME: `task-${repo}` } }),
+    });
+    const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+
+    input.write("test zeta\n");
+    await waitFor(() => pidsOf(out.read(), "task-zeta").length === 1);
+    const [taskPid] = pidsOf(out.read(), "task-zeta");
+    assert.equal(isAlive(taskPid), true);
+
+    input.write("q\n");
+    await done;
+    assert.equal(isAlive(taskPid), false, "a task em background deve estar encerrada quando o supervisor resolve");
+  });
 });

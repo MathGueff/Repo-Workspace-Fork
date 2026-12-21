@@ -104,4 +104,20 @@ describe("terminalMultiselect", () => {
     all.press("a", "return");
     assert.deepEqual(await all.result, ["core", "server", "web"]);
   });
+
+  it("AbortSignal cancela o menu, restaura o cursor visível e devolve listeners de keypress", async () => {
+    const controller = new AbortController();
+    const { input, result, promptKeys, read } = setup({
+      color: true,
+      signal: controller.signal,
+    });
+    assert.match(read(), /\x1b\[\?25l/, "esconde o cursor ao abrir");
+
+    controller.abort();
+    assert.equal(await result, null);
+    assert.match(read(), /\x1b\[\?25h/, "reexibe o cursor ao abortar");
+
+    input.emit("keypress", "z", { name: "z" });
+    assert.deepEqual(promptKeys, ["z"], "devolveu o listener original ao stdin");
+  });
 });

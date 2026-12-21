@@ -334,7 +334,7 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   pickRepos?: ((
  *     candidates: string[],
  *     message: string,
- *     opts?: { preselected?: Set<string>, min?: number },
+ *     opts?: { preselected?: Set<string>, min?: number, signal?: AbortSignal },
  *   ) => Promise<string[] | null>) | null,
  * }} [opts]
  * @returns {Promise<{ interrupted: boolean, repos: string[] }>}
@@ -438,13 +438,15 @@ export function superviseCommands(descriptors, opts = {}) {
     let opRunning = null;
     /** Repos em foco; `null` = mostra todos. @type {Set<string> | null} */
     let focused = null;
-    /** @type {Set<import("node:child_process").ChildProcess>} */
-    const tasks = new Set();
+    /** @type {Map<import("node:child_process").ChildProcess, Promise<number>>} */
+    const tasks = new Map();
     /** @type {readline.Interface | null} */
     let rl = null;
 
     /** Menu de seleção aberto: a saída espera para não riscar o menu. */
     let menuOpen = false;
+    /** @type {AbortController | null} */
+    let menuAbort = null;
     /** @type {string[]} */
     const held = [];
     let heldDropped = 0;
@@ -747,9 +749,11 @@ export function superviseCommands(descriptors, opts = {}) {
      * @param {NodeJS.ProcessEnv} [extraEnv]
      * @returns {Promise<number>} exit code
      */
-    const runTask = (target, command, extraEnv = {}) =>
-      new Promise((done) => {
-        const child = spawn(command, {
+    const runTask = (target, command, extraEnv = {}) => {
+      /** @type {import("node:child_process").ChildProcess | null} */
+      let child = null;
+      const promise = new Promise((done) => {
+        child = spawn(command, {
           cwd: target.cwd,
           env: { ...target.env, ...extraEnv },
           shell: true,
@@ -757,7 +761,6 @@ export function superviseCommands(descriptors, opts = {}) {
           windowsHide: true,
           detached: process.platform !== "win32",
         });
-        tasks.add(child);
         const emit = (line) => print(`${target.prefix} ${line}`);
         const out = createLineSplitter(emit);
         const err = createLineSplitter(emit);
@@ -769,11 +772,33 @@ export function superviseCommands(descriptors, opts = {}) {
         child.on("close", (code) => {
           out.flush();
           err.flush();
-          tasks.delete(child);
+          if (child) tasks.delete(child);
           done(code ?? 1);
           maybeExitWhenAllStopped();
         });
       });
+      if (child) tasks.set(child, promise);
+      return promise;
+    };
+
+    /**
+     * Mata uma task avulsa (`install`/`test`) e aguarda o encerramento.
+     * @param {import("node:child_process").ChildProcess} child
+     * @param {Promise<number>} donePromise
+     * @param {{ force?: boolean }} [stopOpts]
+     */
+    const stopTask = (child, donePromise, { force = false } = {}) => {
+      if (!child.pid) return donePromise;
+      killProcessTree(child.pid, { force });
+      if (process.platform !== "win32" && !force) {
+        const timer = setTimeout(
+          () => killProcessTree(child.pid, { force: true }),
+          killTimeoutMs,
+        );
+        donePromise.then(() => clearTimeout(timer));
+      }
+      return donePromise;
+    };
 
     /**
      * Repo do dev (processo) ou de fora dele (só para tarefas avulsas).
@@ -1116,12 +1141,16 @@ export function superviseCommands(descriptors, opts = {}) {
       if (shuttingDown) {
         warn("forçando encerramento…");
         procs.forEach((p) => p.child && killProcessTree(p.child.pid, { force: true }));
+        for (const child of tasks.keys()) killProcessTree(child.pid, { force: true });
         return;
       }
       shuttingDown = true;
+      menuAbort?.abort();
       act("parando todos os servidores…");
-      tasks.forEach((t) => killProcessTree(t.pid));
-      await Promise.all(procs.map((p) => stop(p)));
+      const taskStops = [...tasks.entries()].map(([child, donePromise]) =>
+        stopTask(child, donePromise),
+      );
+      await Promise.all([...procs.map((p) => stop(p)), ...taskStops]);
       finish(true);
     };
 
@@ -1249,12 +1278,15 @@ export function superviseCommands(descriptors, opts = {}) {
       procs.forEach(
         (p) => p.child && killProcessTree(p.child.pid, { force: true, sync: true }),
       );
-      tasks.forEach((t) => killProcessTree(t.pid, { force: true, sync: true }));
+      for (const child of tasks.keys()) {
+        killProcessTree(child.pid, { force: true, sync: true });
+      }
     };
 
     const finish = (interrupted) => {
       if (finished) return;
       finished = true;
+      menuAbort?.abort();
       if (handleProcessSignals) {
         process.off("SIGINT", onSignal);
         process.off("SIGTERM", onSignal);
@@ -1290,19 +1322,27 @@ export function superviseCommands(descriptors, opts = {}) {
      */
     const chooseRepos = async (candidates, message, pickOpts) => {
       if (!pickRepos || menuOpen || candidates.length === 0) return null;
+      const controller = new AbortController();
+      menuAbort = controller;
       menuOpen = true;
       try {
-        return await pickRepos(candidates, message, pickOpts);
+        return await pickRepos(candidates, message, {
+          ...pickOpts,
+          signal: controller.signal,
+        });
       } catch {
         return null;
       } finally {
+        if (menuAbort === controller) menuAbort = null;
         menuOpen = false;
         const lines = held.splice(0);
         const dropped = heldDropped;
         heldDropped = 0;
-        if (dropped) info(`${dropped} linhas de log descartadas enquanto o menu estava aberto.`);
-        lines.forEach((l) => print(l));
-        if (rl && terminal && lines.length === 0 && !dropped) rl.prompt();
+        if (!shuttingDown && !finished) {
+          if (dropped) info(`${dropped} linhas de log descartadas enquanto o menu estava aberto.`);
+          lines.forEach((l) => print(l));
+          if (rl && terminal && lines.length === 0 && !dropped) rl.prompt();
+        }
       }
     };
 
