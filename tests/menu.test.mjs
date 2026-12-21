@@ -4,7 +4,7 @@ import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
 import { terminalMultiselect, visibleLength } from "../scripts/lib/menu.mjs";
 
-function setup(opts = {}, columns = 120) {
+function setup(opts = {}, columns = 120, rows = undefined) {
   const input = new EventEmitter();
   let text = "";
   const output = Object.assign(
@@ -14,7 +14,7 @@ function setup(opts = {}, columns = 120) {
         cb();
       },
     }),
-    { columns },
+    rows === undefined ? { columns } : { columns, rows },
   );
   const promptKeys = [];
   const readlineKey = (s) => promptKeys.push(s);
@@ -119,5 +119,49 @@ describe("terminalMultiselect", () => {
 
     input.emit("keypress", "z", { name: "z" });
     assert.deepEqual(promptKeys, ["z"], "devolveu o listener original ao stdin");
+  });
+
+  it("terminal baixo não estoura a altura visível (rows - 1) mesmo com dica quebrada, paginação e erro", async () => {
+    const rows = 9;
+    const width = 40;
+    const { result, press, read } = setup(
+      {
+        candidates: ["r1", "r2", "r3", "r4", "r5", "r6"],
+        message: "Repos para instalar dependências",
+      },
+      width,
+      rows,
+    );
+    const beforeEnter = read().length;
+    // Dispara erro de validação (2 linhas em 40 colunas) + paginação + cabeçalho de 2 linhas.
+    press("return");
+    const frameWithError = read()
+      .slice(beforeEnter)
+      .replace(/^\x1b\[\d+A\x1b\[1G\x1b\[0J/, "");
+    const lines = frameWithError.split("\n").slice(0, -1);
+    const drawnRows = lines.reduce(
+      (n, l) => n + Math.max(1, Math.ceil(visibleLength(l) / width)),
+      0,
+    );
+    assert.ok(
+      drawnRows <= rows - 1,
+      `esperava <= ${rows - 1} linhas de tela, desenhou ${drawnRows}`,
+    );
+
+    // Navegar até o último item mantém o cursor visível dentro do limite.
+    const beforeEnd = read().length;
+    press("end");
+    assert.match(read().slice(beforeEnd), /❯ ◯ r6/);
+
+    press("escape");
+    assert.equal(await result, null);
+  });
+
+  it("lista de candidatos vazia resolve sem travar nem dividir por zero", async () => {
+    const withMin1 = setup({ candidates: [], min: 1 });
+    assert.equal(await withMin1.result, null);
+
+    const withMin0 = setup({ candidates: [], min: 0 });
+    assert.deepEqual(await withMin0.result, []);
   });
 });
