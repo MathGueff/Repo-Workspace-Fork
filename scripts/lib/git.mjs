@@ -105,10 +105,6 @@ export function currentBranchName(repoPath) {
 }
 
 /**
- * @param {{ branch: string, repos: string[], reposRoot?: string }} options
- * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
- */
-/**
  * @param {{ branch: string, repos: string[], reposRoot?: string, log?: (line: string) => void }} options
  * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
  */
@@ -188,10 +184,6 @@ export function checkoutRepos({ branch, repos, reposRoot = ROOT, log = console.l
   };
 }
 
-/**
- * @param {{ repos: string[], reposRoot?: string }} options
- * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}
- */
 /**
  * @param {{ repos: string[], reposRoot?: string, log?: (line: string) => void }} options
  * @returns {{ okCount: number, errorCount: number, skippedCount: number, exitCode: number }}

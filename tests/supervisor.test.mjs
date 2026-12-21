@@ -8,6 +8,7 @@ import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
   buildRepoOps,
+  createCompleter,
   createLineSplitter,
   parseControlCommand,
   reposWithDependencyChanges,
@@ -101,6 +102,26 @@ describe("resolveTargets", () => {
 
   it("não duplica alvos repetidos", () => {
     assert.deepEqual(resolveTargets(["core", "1"], names).matched, ["core"]);
+  });
+});
+
+describe("createCompleter", () => {
+  const completer = createCompleter({
+    names: () => ["alpha", "beta"],
+    addable: () => ["gamma"],
+    poolFor: (action) => (action === "switch" ? ["alpha", "beta", "zeta"] : ["alpha", "beta"]),
+  });
+
+  it("completa comandos mesmo com espaço inicial e diferencia add, switch <branch> e alvos", () => {
+    assert.deepEqual(completer("  re"), [["restart", "remove"], "re"]);
+    assert.deepEqual(completer("rs b"), [["beta"], "b"]);
+    assert.deepEqual(completer("add "), [["gamma"], ""]);
+    // No 1º argumento de switch/co (<branch>), não sugere nomes de repositórios.
+    assert.deepEqual(completer("co "), [[], ""]);
+    assert.deepEqual(completer("switch feat/"), [[], "feat/"]);
+    // A partir do 2º argumento de switch, sugere repos do dev + gitRepos + all.
+    assert.deepEqual(completer("co main z"), [["zeta"], "z"]);
+    assert.deepEqual(completer("unknown "), [[], ""]);
   });
 });
 

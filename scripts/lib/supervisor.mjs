@@ -182,6 +182,44 @@ export function resolveTargets(targets, names) {
 }
 
 /**
+ * Cria a função `completer` do `readline` para autocompletar comandos e repos com Tab.
+ *
+ * @param {{
+ *   names: () => string[],
+ *   addable: () => string[],
+ *   poolFor: (action: string) => string[],
+ * }} deps
+ * @returns {(line: string) => [string[], string]}
+ */
+export function createCompleter({ names, addable, poolFor }) {
+  return (line) => {
+    const trimmed = String(line).trimStart();
+    if (trimmed === "") return [Object.keys(COMMAND_ALIASES), ""];
+    const tokens = trimmed.split(/\s+/);
+    const last = tokens[tokens.length - 1] ?? "";
+    if (tokens.length <= 1) {
+      const commands = Object.keys(COMMAND_ALIASES);
+      const hits = commands.filter((c) => c.startsWith(last));
+      return [hits.length ? hits : commands, last];
+    }
+    const action = COMMAND_ALIASES[tokens[0].toLowerCase()];
+    if (!action) return [[], last];
+    const leadingCount = (LEADING_ARGS[action] ?? []).length;
+    if (tokens.length <= 1 + leadingCount) return [[], last];
+
+    const currentNames = names();
+    const pool =
+      action === "add"
+        ? addable()
+        : REPO_OPS.has(action)
+          ? [...new Set([...currentNames, ...poolFor(action), "all"])]
+          : [...currentNames, "all"];
+    const hits = pool.filter((c) => c.startsWith(last));
+    return [hits.length ? hits : pool, last];
+  };
+}
+
+/**
  * Estilo de cada tipo de aviso do supervisor: ícone + cor ANSI do texto.
  * `crash` pinta a linha inteira de vermelho.
  */
@@ -952,7 +990,7 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     /**
-     * Mesmos comandos do hub fora do dev (`yarn install`, `yarn sync`…).
+     * Mesmos comandos do hub fora do dev (`yarn install`, `yarn pull`…).
      * @param {string} action
      * @param {string[]} args
      */
@@ -1332,7 +1370,6 @@ export function superviseCommands(descriptors, opts = {}) {
     }
     process.on("exit", onExit);
 
-    /** @param {string[]} [history] histórico do prompt anterior, ao reabrir */
     /**
      * Abre o menu de repos sobre o mesmo readline do `dev>` (o menu toma as
      * teclas enquanto está aberto); segura a saída dos servidores e mostra
@@ -1369,21 +1406,11 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
-    /** Tab: comandos na primeira palavra, repos depois. @param {string} line */
-    const completer = (line) => {
-      const tokens = line.split(/\s+/);
-      const last = tokens[tokens.length - 1] ?? "";
-      const pool =
-        tokens.length <= 1
-          ? Object.keys(COMMAND_ALIASES)
-          : COMMAND_ALIASES[tokens[0].toLowerCase()] === "add"
-            ? addable()
-            : REPO_OPS.has(COMMAND_ALIASES[tokens[0].toLowerCase()])
-              ? [...new Set([...names, ...poolFor(COMMAND_ALIASES[tokens[0].toLowerCase()]), "all"])]
-              : [...names, "all"];
-      const hits = pool.filter((c) => c.startsWith(last));
-      return [hits.length ? hits : pool, last];
-    };
+    const completer = createCompleter({
+      names: () => names,
+      addable,
+      poolFor,
+    });
 
     rl = readline.createInterface({
       input,
@@ -1497,7 +1524,7 @@ export function reposWithDependencyChanges(before, root) {
 
 /**
  * Operações de repo que o supervisor expõe: as mesmas funções dos comandos
- * do hub (`yarn install`, `yarn sync`…), com saída no terminal do dev.
+ * do hub (`yarn install`, `yarn pull`…), com saída no terminal do dev.
  *
  * @param {string} root
  * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[], testCommandByRepo?: Record<string, string> }} [config]
