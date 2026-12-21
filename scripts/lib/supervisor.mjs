@@ -33,8 +33,8 @@ import {
  * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
  * do hub (`install`, `test`, `pull`, `switch`, `open`) sem sair dele, nos repos
- * do dev ou em qualquer outro do workspace. Ctrl+C (ou `q`) para todos e
- * resolve com `{ interrupted: true }`.
+ * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
+ * `{ interrupted: true }`; `quit` (`q`) encerra direto com `{ interrupted: false }`.
  */
 
 const ANSI_COLORS = [34, 32, 33, 35, 36, 31, 37, 90];
@@ -434,6 +434,7 @@ export function superviseCommands(descriptors, opts = {}) {
   return new Promise((resolve) => {
     let finished = false;
     let shuttingDown = false;
+    let shutdownInterrupted = false;
     /** @type {string | null} */
     let opRunning = null;
     /** Repos em foco; `null` = mostra todos. @type {Set<string> | null} */
@@ -1137,7 +1138,8 @@ export function superviseCommands(descriptors, opts = {}) {
       }).forEach((l) => print(l));
     };
 
-    const shutdown = async () => {
+    const shutdown = async ({ interrupted = true } = {}) => {
+      shutdownInterrupted = shutdownInterrupted || interrupted;
       if (shuttingDown) {
         warn("forçando encerramento…");
         procs.forEach((p) => p.child && killProcessTree(p.child.pid, { force: true }));
@@ -1151,7 +1153,7 @@ export function superviseCommands(descriptors, opts = {}) {
         stopTask(child, donePromise),
       );
       await Promise.all([...procs.map((p) => stop(p)), ...taskStops]);
-      finish(true);
+      finish(shutdownInterrupted);
     };
 
     const handleLine = (line) => {
@@ -1198,7 +1200,7 @@ export function superviseCommands(descriptors, opts = {}) {
           setFocus(targets);
           return;
         case "quit":
-          shutdown();
+          shutdown({ interrupted: false });
           return;
         default:
           break;
@@ -1272,7 +1274,7 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const onSignal = () => {
-      shutdown();
+      shutdown({ interrupted: true });
     };
     const onExit = () => {
       procs.forEach(
@@ -1376,7 +1378,7 @@ export function superviseCommands(descriptors, opts = {}) {
     rl.on("close", () => {
       // Ctrl+D / fim do stdin num TTY: trata como "q". Sem TTY (stdin fechado
       // de cara, ex.: task sem terminal) os servidores seguem rodando.
-      if (!finished && terminal) shutdown();
+      if (!finished && terminal) shutdown({ interrupted: false });
     });
 
     procs.forEach((p) => start(p));

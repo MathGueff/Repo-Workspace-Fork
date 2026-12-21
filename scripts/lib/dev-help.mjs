@@ -24,7 +24,7 @@ const HELP_ROWS = [
   ["add", "", "<repo...>", "sobe um repo que não estava na seleção"],
   ["remove", "rm", "<repo...>", "para e tira do dev (add sobe de novo)"],
   ["focus", "f", "<repo...> | all", "mostra só os logs desses repos (all volta tudo)"],
-  ["quit", "q, ., exit", "", "para todos (igual ao Ctrl+C)"],
+  ["quit", "q, ., exit", "", "para todos e encerra o dev"],
   "Repos",
   ["install", "i", "<repo...>", "yarn; no dev, para, instala e sobe de novo"],
   ["test", "", "<repo...>", "roda a suíte (CI=1) sem parar o servidor"],

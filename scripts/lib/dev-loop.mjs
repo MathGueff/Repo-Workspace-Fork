@@ -20,7 +20,7 @@ export const RESELECT_SETTLE_MS = 200;
  *   interactiveLoop: boolean,
  *   config: { nodeVersionByRepo: Record<string, string> },
  *   root: string,
- *   runParallel: (repos: string[], config: object, root: string) => Promise<{ interrupted: boolean }>,
+ *   runParallel: (repos: string[], config: object, root: string) => Promise<{ interrupted: boolean, repos?: string[] }>,
  *   filterDev?: (selected: string[]) => { withScript: string[], skipped: string[] },
  *   confirmFn?: (message: string, promptFn?: unknown, opts?: object) => Promise<boolean>,
  *   pickFn?: typeof pickRepos,
@@ -80,7 +80,10 @@ export async function runDevReselectLoop({
         repos = withScript;
       }
 
-      const { interrupted } = await runParallel(repos, config, root);
+      const { interrupted, repos: activeRepos } = await runParallel(repos, config, root);
+      if (Array.isArray(activeRepos)) {
+        selected = [...activeRepos];
+      }
 
       if (!interrupted || !interactiveLoop) {
         return;

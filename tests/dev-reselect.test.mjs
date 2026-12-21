@@ -105,4 +105,32 @@ describe("runDevReselectLoop", () => {
     });
     assert.equal(installCalls, 0);
   });
+
+  it("preserva adições e remoções do supervisor (repos retornado por runParallel) na pré-seleção pós-Ctrl+C", async () => {
+    let pickOpts = null;
+    let runs = 0;
+
+    await runDevReselectLoop({
+      initialSelected: ["api", "web"],
+      discovered: ["api", "web", "gamma"],
+      interactiveLoop: true,
+      config: { nodeVersionByRepo: {} },
+      root: "C:\\repos",
+      runParallel: async () => {
+        runs += 1;
+        // Na 1ª sessão o usuário tirou "web", adicionou "gamma" e apertou Ctrl+C.
+        if (runs === 1) return { interrupted: true, repos: ["api", "gamma"] };
+        // Na 2ª sessão o usuário saiu com "quit" (interrupted: false).
+        return { interrupted: false, repos: ["api", "gamma"] };
+      },
+      confirmFn: async () => true,
+      pickFn: async (_candidates, _message, _titleFor, opts) => {
+        pickOpts = opts;
+        return ["api", "gamma"];
+      },
+    });
+
+    assert.equal(runs, 2);
+    assert.deepEqual([...pickOpts.preselected], ["api", "gamma"]);
+  });
 });

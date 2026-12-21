@@ -274,8 +274,29 @@ describe("superviseCommands", () => {
 
     input.write("q\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "beta"] });
     await waitFor(() => !isAlive(alpha2) && !isAlive(beta2));
+  });
+
+  it("Ctrl+C (SIGINT no terminal) encerra com interrupted: true, diferente do quit", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: true,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      probeServers: noPorts,
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    const [alphaPid] = pidsOf(out.read(), "alpha");
+
+    input.write("\x03");
+    const result = await done;
+    assert.deepEqual(result, { interrupted: true, repos: ["alpha"] });
+    await waitFor(() => !isAlive(alphaPid));
   });
 
   it("avisa quando um servidor cai e segue com os outros", async () => {
@@ -300,7 +321,7 @@ describe("superviseCommands", () => {
     assert.equal(isAlive(pidsOf(out.read(), "ok")[0]), true);
 
     input.write("q\n");
-    assert.equal((await done).interrupted, true);
+    assert.equal((await done).interrupted, false);
   });
 
   it("sem controle interativo, encerra sozinho quando todos saem", async () => {
@@ -381,7 +402,7 @@ describe("superviseCommands: operações de repo", () => {
     await waitFor(() => /beta: sem package\.json/.test(out.read()));
 
     input.write("q\n");
-    assert.equal((await done).interrupted, true);
+    assert.equal((await done).interrupted, false);
   });
 
   it("install que falha deixa o servidor parado", async () => {
@@ -497,7 +518,7 @@ describe("superviseCommands: add", () => {
 
     input.write("q\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "gamma"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "gamma"] });
     const gamma2 = pidsOf(out.read(), "gamma")[1];
     await waitFor(() => !isAlive(gamma2));
   });
@@ -562,7 +583,7 @@ describe("superviseCommands: menu de repos", () => {
 
     input.write("q\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "gamma"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "gamma"] });
   });
 });
 
@@ -936,7 +957,7 @@ describe("superviseCommands: remove", () => {
     await waitFor(() => pidsOf(out.read(), "beta").length === 2);
     input.write(".\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "beta"] });
   });
 
   it("bloqueia restart concorrente durante a remoção para não deixar processo órfão", async () => {
