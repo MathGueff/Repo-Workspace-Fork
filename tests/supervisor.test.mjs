@@ -68,8 +68,11 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand("checkout main core").action, "switch");
     assert.equal(parseControlCommand("r core").action, "restart");
     assert.equal(parseControlCommand(".").action, "quit");
+    assert.equal(parseControlCommand("a core").action, "add");
     assert.equal(parseControlCommand("rm core").action, "remove");
     assert.equal(parseControlCommand("test core").action, "test");
+    assert.equal(parseControlCommand("t core").action, "test");
+    assert.equal(parseControlCommand("pl").action, "pull");
     assert.equal(parseControlCommand("open").action, "open");
   });
 
@@ -172,7 +175,7 @@ describe("HELP_TEXT", () => {
   });
 
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["rs", "r", "kill", "up", "ps", "rm", "i", "co", "checkout", "q", "."]) {
+    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "i", "t", "pl", "co", "checkout", "q", "."]) {
       assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
     }
   });
