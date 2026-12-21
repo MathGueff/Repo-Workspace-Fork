@@ -2,7 +2,11 @@ import { describe, it } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
 import { Writable } from "node:stream";
-import { terminalMultiselect, visibleLength } from "../scripts/lib/menu.mjs";
+import {
+  menuRadioSymbols,
+  terminalMultiselect,
+  visibleLength,
+} from "../scripts/lib/menu.mjs";
 
 function setup(opts = {}, columns = 120, rows = undefined) {
   const input = new EventEmitter();
@@ -151,10 +155,30 @@ describe("terminalMultiselect", () => {
     // Navegar até o último item mantém o cursor visível dentro do limite.
     const beforeEnd = read().length;
     press("end");
-    assert.match(read().slice(beforeEnd), /❯ ◯ r6/);
+    const radio = menuRadioSymbols();
+    assert.ok(
+      read().slice(beforeEnd).includes(`❯ ${radio.off} r6`),
+      `esperava marcador "${radio.off}" em r6`,
+    );
 
     press("escape");
     assert.equal(await result, null);
+  });
+
+  it("usa marcadores ASCII no Windows e círculos Unicode fora do Windows", async () => {
+    const win = setup({ platform: "win32" });
+    assert.ok(win.read().includes("❯ ( ) core"));
+    win.press("space");
+    assert.ok(win.read().includes("❯ (*) core"));
+    win.press("escape");
+    await win.result;
+
+    const unix = setup({ platform: "linux" });
+    assert.ok(unix.read().includes("❯ ◯ core"));
+    unix.press("space");
+    assert.ok(unix.read().includes("❯ ◉ core"));
+    unix.press("escape");
+    await unix.result;
   });
 
   it("lista de candidatos vazia resolve sem travar nem dividir por zero", async () => {

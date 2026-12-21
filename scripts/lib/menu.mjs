@@ -13,6 +13,17 @@ const fit = (text, width) => {
 };
 
 /**
+ * Marcadores de seleção alinhados ao `prompts`: no Windows os círculos Unicode
+ * (`◉`/`◯`) podem renderizar de forma estranha em alguns terminais.
+ * @param {NodeJS.Platform} [platform]
+ */
+export function menuRadioSymbols(platform = process.platform) {
+  return platform === "win32"
+    ? { on: "(*)", off: "( )" }
+    : { on: "◉", off: "◯" };
+}
+
+/**
  * Multiselect para dentro do `yarn dev`, sobre o mesmo readline do prompt
  * `dev>`: não abre outro leitor do stdin, não mexe no modo raw nem pausa a
  * entrada. Enquanto está aberto, toma para si os eventos `keypress` (os do
@@ -30,6 +41,7 @@ const fit = (text, width) => {
  *   min?: number,
  *   color?: boolean,
  *   signal?: AbortSignal,
+ *   platform?: NodeJS.Platform,
  * }} opts
  * @returns {Promise<string[] | null>} null = cancelado
  */
@@ -42,6 +54,7 @@ export function terminalMultiselect({
   min = 1,
   color = true,
   signal,
+  platform = process.platform,
 }) {
   if (signal?.aborted) return Promise.resolve(null);
   if (candidates.length === 0) return Promise.resolve(min <= 0 ? [] : null);
@@ -66,9 +79,10 @@ export function terminalMultiselect({
       drawn = 0;
     };
 
+    const radio = menuRadioSymbols(platform);
     const lineRows = (text, width) => Math.max(1, Math.ceil(visibleLength(text) / width));
     const itemLine = (i) => {
-      const box = marked[i] ? paint(32, "◉") : "◯";
+      const box = marked[i] ? paint(32, radio.on) : radio.off;
       const name = i === cursor ? paint(36, candidates[i]) : candidates[i];
       return `${i === cursor ? paint(36, "❯") : " "} ${box} ${name}`;
     };
