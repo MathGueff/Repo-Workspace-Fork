@@ -70,8 +70,6 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand(".").action, "quit");
     assert.equal(parseControlCommand("a core").action, "add");
     assert.equal(parseControlCommand("rm core").action, "remove");
-    assert.equal(parseControlCommand("test core").action, "test");
-    assert.equal(parseControlCommand("t core").action, "test");
     assert.equal(parseControlCommand("pl").action, "pull");
   });
 
@@ -174,7 +172,7 @@ describe("HELP_TEXT", () => {
   });
 
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "i", "t", "pl", "co", "checkout", "q", "."]) {
+    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "i", "pl", "co", "checkout", "q", "."]) {
       assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
     }
   });
@@ -1009,17 +1007,13 @@ describe("superviseCommands: remove", () => {
 });
 
 describe("superviseCommands: comandos do hub", () => {
-  it("aceita repos fora do dev e roda test", async () => {
-    const node = `"${process.execPath}" "${fixture}"`;
+  it("aceita repos fora do dev", async () => {
     const { ops, calls } = fakeOps({
       gitRepos: () => ["alpha", "zeta"],
       packageRepos: () => ["alpha", "zeta"],
-      testCommand: (repo) => `${node} crash ${repo === "alpha" ? 0 : 1}`,
-      taskTarget: (repo) => ({ name: repo, cwd: here, env: process.env }),
     });
     const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
-    const [alpha] = pidsOf(out.read(), "alpha");
 
     input.write("pull zeta\n");
     await waitFor(() => calls.some((c) => c[0] === "pull"));
@@ -1028,28 +1022,22 @@ describe("superviseCommands: comandos do hub", () => {
     input.write("pull nope\n");
     await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
 
-    input.write("test alpha zeta\n");
-    await waitFor(() => /zeta: testes falharam \(código 1\)/.test(out.read()));
-    assert.match(out.read(), /alpha: testes passaram/);
-    assert.equal(isAlive(alpha), true, "test não para o servidor");
-    assert.equal(pidsOf(out.read(), "alpha").length, 1);
-
     input.write("q\n");
     await done;
   });
 
-  it("shutdown aguarda encerramento de tasks avulsas (ex.: test/install) em andamento", async () => {
+  it("shutdown aguarda encerramento de tasks avulsas (ex.: install) em andamento", async () => {
     // Task que fica viva até ser morta pelo shutdown (modo serve do fake-dev-server).
     const longTaskCmd = `"${process.execPath}" "${fixture}"`;
     const { ops } = fakeOps({
       packageRepos: () => ["alpha", "zeta"],
-      testCommand: () => longTaskCmd,
+      installCommand: () => longTaskCmd,
       taskTarget: (repo) => ({ name: repo, cwd: here, env: { ...process.env, FAKE_NAME: `task-${repo}` } }),
     });
     const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
 
-    input.write("test zeta\n");
+    input.write("install zeta\n");
     await waitFor(() => pidsOf(out.read(), "task-zeta").length === 1);
     const [taskPid] = pidsOf(out.read(), "task-zeta");
     assert.equal(isAlive(taskPid), true);

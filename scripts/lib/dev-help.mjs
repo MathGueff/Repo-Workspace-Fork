@@ -27,7 +27,6 @@ const HELP_ROWS = [
   ["quit", "q, ., exit", "", "para todos e encerra o dev"],
   "Repos",
   ["install", "i", "<repo...>", "yarn; no dev, para, instala e sobe de novo"],
-  ["test", "t", "<repo...>", "roda a suíte (CI=1) sem parar o servidor"],
   ["pull", "pl", "[repo...]", "fetch + pull --ff-only na branch atual"],
   ["switch", "checkout, co", "<branch> <repo...>", "troca de branch"],
   "Ajuda",

@@ -123,7 +123,6 @@ Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar
 | `remove <repo...>` | `rm` | Para e retira repositórios da sessão atual (`add` permite subir de novo) |
 | `focus <repo...> \| all` | `f` | Filtra os logs visíveis (guarda linhas recentes dos ocultos para reexibir ao voltar) |
 | `install <repo...>` | `i` | Para o servidor (se estiver no `dev`), roda `yarn` e sobe novamente |
-| `test <repo...>` | `t` | Roda a suíte (`CI=1`) em paralelo sem parar os servidores |
 | `pull [repo...]` | `pl` | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
 | `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
 | `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |

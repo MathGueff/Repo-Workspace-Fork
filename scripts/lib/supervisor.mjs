@@ -9,7 +9,6 @@ import {
   resolveDevCommand,
 } from "./dev.mjs";
 import { discoverPackageRepos, discoverWorkspaceRepos } from "./config.mjs";
-import { resolveTestCommand } from "./test.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
 import { BOOT_WINDOW_MS, createPortProbe } from "./listening-ports.mjs";
@@ -31,7 +30,7 @@ import {
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
  * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
- * do hub (`install`, `test`, `pull`, `switch`) sem sair dele, nos repos
+ * do hub (`install`, `pull`, `switch`) sem sair dele, nos repos
  * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
  * `{ interrupted: true }`; `quit` (`q`) encerra direto com `{ interrupted: false }`.
  */
@@ -68,8 +67,6 @@ const COMMAND_ALIASES = {
   help: "help",
   install: "install",
   i: "install",
-  test: "test",
-  t: "test",
   pull: "pull",
   pl: "pull",
   switch: "switch",
@@ -80,13 +77,13 @@ const COMMAND_ALIASES = {
 const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
 
 /** Operações que não podem rodar duas ao mesmo tempo. */
-const REPO_OPS = new Set(["install", "test", "pull", "switch"]);
+const REPO_OPS = new Set(["install", "pull", "switch"]);
 
 /** Quantos argumentos vêm antes dos repos (ex.: branch). */
 const LEADING_ARGS = { switch: ["<branch>"] };
 
 /** Operações de repo que exigem repo explícito (as outras usam os do dev). */
-const NEEDS_TARGETS = new Set(["install", "test", "switch"]);
+const NEEDS_TARGETS = new Set(["install", "switch"]);
 
 /**
  * Título do menu de repos de cada operação.
@@ -97,8 +94,6 @@ function repoOpMessage(action, params) {
   switch (action) {
     case "install":
       return "Repos para instalar dependências";
-    case "test":
-      return "Repos para rodar os testes";
     case "switch":
       return `Repos para trocar para ${params[0]}`;
     default:
@@ -824,7 +819,7 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     /**
-     * Mata uma task avulsa (`install`/`test`) e aguarda o encerramento.
+     * Mata uma task avulsa (`install`) e aguarda o encerramento.
      * @param {import("node:child_process").ChildProcess} child
      * @param {Promise<number>} donePromise
      * @param {{ force?: boolean }} [stopOpts]
@@ -905,26 +900,6 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
-    /** Suítes de teste em paralelo (CI=1), sem parar os servidores. @param {string[]} repos */
-    const runTests = async (repos) => {
-      const runs = [];
-      for (const name of repos) {
-        const command = ops?.testCommand?.(name) ?? null;
-        const target = taskTarget(name);
-        if (!command || !target) {
-          warn(`${name}: sem suíte de testes, pulando.`);
-          continue;
-        }
-        act(`${name}: ${command}`);
-        runs.push(runTask(target, command, { CI: "1" }).then((code) => ({ name, code })));
-      }
-      const results = await Promise.all(runs);
-      if (shuttingDown) return;
-      results.forEach(({ name, code }) =>
-        code === 0 ? ok(`${name}: testes passaram.`) : fail(`${name}: testes falharam (código ${code}).`),
-      );
-    };
-
     /** Dá um tick para o aviso aparecer antes de uma operação síncrona de git. */
     const yieldToOutput = () => new Promise((r) => setTimeout(r, 0));
 
@@ -984,7 +959,7 @@ export function superviseCommands(descriptors, opts = {}) {
     /** Repos do workspace que cada operação aceita além dos do dev. @param {string} action */
     const poolFor = (action) => {
       const list =
-        action === "install" || action === "test"
+        action === "install"
           ? ops?.packageRepos?.()
           : ops?.gitRepos?.();
       return list ?? names;
@@ -1052,10 +1027,6 @@ export function superviseCommands(descriptors, opts = {}) {
             if (proc) await install(proc);
             else await installOutside(name);
           }
-          return;
-        }
-        if (action === "test") {
-          await runTests(matched);
           return;
         }
 
@@ -1443,7 +1414,6 @@ export function superviseCommands(descriptors, opts = {}) {
  *   markInstalled?: (repo: string) => void,
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
- *   testCommand?: (repo: string) => string | null,
  *   taskTarget?: (repo: string) => { name: string, cwd: string, env: NodeJS.ProcessEnv } | null,
  *   gitRepos?: () => string[],
  *   packageRepos?: () => string[],
@@ -1526,7 +1496,7 @@ export function reposWithDependencyChanges(before, root) {
  * do hub (`yarn install`, `yarn pull`…), com saída no terminal do dev.
  *
  * @param {string} root
- * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[], testCommandByRepo?: Record<string, string> }} [config]
+ * @param {{ nodeVersionByRepo: Record<string, string>, ignore?: string[] }} [config]
  * @returns {RepoOps}
  */
 export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, ignore: [] }) {
@@ -1546,7 +1516,6 @@ export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, igno
       trackDeps(repos, () =>
         checkoutRepos({ branch, repos, reposRoot: root, log }),
       ),
-    testCommand: (repo) => resolveTestCommand(repo, config, root),
     taskTarget: (repo) => {
       const [d] = buildParallelCommands([{ repo, command: "" }], config, root);
       return d ? { name: repo, cwd: d.cwd, env: d.env } : null;
