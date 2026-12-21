@@ -401,6 +401,35 @@ describe("superviseCommands: operações de repo", () => {
     await done;
   });
 
+  it("com exitWhenAllStopped, não encerra durante o install do último servidor ativo", async () => {
+    const installCmd = `"${process.execPath}" "${fixture}" crash 0`;
+    const { ops } = fakeOps({
+      installCommand: () => installCmd,
+    });
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: true,
+      color: false,
+      handleProcessSignals: false,
+      probeServers: noPorts,
+      ops,
+    });
+
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    input.write("install alpha\n");
+    await waitFor(() => /alpha: dependências instaladas/.test(out.read()));
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 2);
+    const alpha2 = pidsOf(out.read(), "alpha")[1];
+    assert.equal(isAlive(alpha2), true, "supervisor permaneceu vivo e subiu alpha de novo");
+
+    input.write("q\n");
+    await done;
+  });
+
   it("pull sem repo vai em todos; checkout exige branch e repo", async () => {
     const { ops, calls } = fakeOps({
       checkout: (branch, repos) => {

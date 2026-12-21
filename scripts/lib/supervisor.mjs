@@ -627,6 +627,17 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
+    const maybeExitWhenAllStopped = () => {
+      if (
+        exitWhenAllStopped &&
+        !shuttingDown &&
+        tasks.size === 0 &&
+        procs.every((p) => !p.child && !p.busy)
+      ) {
+        finish(false);
+      }
+    };
+
     const start = (proc) => {
       if (proc.removed || shuttingDown) return;
       if (proc.child) {
@@ -698,13 +709,7 @@ export function superviseCommands(descriptors, opts = {}) {
         }
         proc.restartAfterStop = false;
 
-        if (
-          exitWhenAllStopped &&
-          !shuttingDown &&
-          procs.every((p) => !p.child)
-        ) {
-          finish(false);
-        }
+        maybeExitWhenAllStopped();
       });
     };
 
@@ -766,6 +771,7 @@ export function superviseCommands(descriptors, opts = {}) {
           err.flush();
           tasks.delete(child);
           done(code ?? 1);
+          maybeExitWhenAllStopped();
         });
       });
 
@@ -828,6 +834,7 @@ export function superviseCommands(descriptors, opts = {}) {
       } finally {
         proc.busy = false;
         proc.activity = null;
+        maybeExitWhenAllStopped();
       }
     };
 
