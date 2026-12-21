@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
-import { runGit } from "./git.mjs";
+import { runGit, runGitAsync } from "./git.mjs";
 import { BOOT_WINDOW_MS } from "./listening-ports.mjs";
 
 /**
@@ -188,6 +188,48 @@ export function collectRepoInfo(cwd) {
       behind = Number(m[2]);
     }
     const st = runGit(cwd, ["status", "--porcelain"]);
+    if (st.exitCode === 0 && st.text !== "") dirty = st.text.split("\n").length;
+  }
+  return { branch, ahead, behind, hasUpstream, dirty, deps: dependencyState(cwd) };
+}
+
+/**
+ * Versão assíncrona de {@link currentBranch} para uso no `ls` sem travar o terminal.
+ * @param {string} cwd
+ * @returns {Promise<string | null>}
+ */
+export async function currentBranchAsync(cwd) {
+  if (!fs.existsSync(path.join(cwd, ".git"))) return null;
+  const r = await runGitAsync(cwd, ["rev-parse", "--abbrev-ref", "HEAD"]);
+  if (r.exitCode !== 0) return null;
+  if (r.text !== "HEAD") return r.text;
+  const sha = await runGitAsync(cwd, ["rev-parse", "--short", "HEAD"]);
+  return sha.exitCode === 0 ? `(${sha.text})` : null;
+}
+
+/**
+ * Versão assíncrona de {@link collectRepoInfo}: consulta upstream e status em paralelo.
+ *
+ * @param {string} cwd
+ * @returns {Promise<RepoInfo>}
+ */
+export async function collectRepoInfoAsync(cwd) {
+  const branch = await currentBranchAsync(cwd);
+  let ahead = 0;
+  let behind = 0;
+  let hasUpstream = false;
+  let dirty = 0;
+  if (branch !== null) {
+    const [ab, st] = await Promise.all([
+      runGitAsync(cwd, ["rev-list", "--left-right", "--count", "HEAD...@{u}"]),
+      runGitAsync(cwd, ["status", "--porcelain"]),
+    ]);
+    const m = ab.exitCode === 0 ? /^(\d+)\s+(\d+)$/.exec(ab.text) : null;
+    if (m) {
+      hasUpstream = true;
+      ahead = Number(m[1]);
+      behind = Number(m[2]);
+    }
     if (st.exitCode === 0 && st.text !== "") dirty = st.text.split("\n").length;
   }
   return { branch, ahead, behind, hasUpstream, dirty, deps: dependencyState(cwd) };

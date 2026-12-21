@@ -7,7 +7,9 @@ import { spawnSync } from "node:child_process";
 import {
   DEPS_MARKER,
   collectRepoInfo,
+  collectRepoInfoAsync,
   currentBranch,
+  currentBranchAsync,
   dependencyState,
   formatDuration,
   formatStatusLines,
@@ -298,7 +300,7 @@ describe("formatStatusLines", () => {
 });
 
 describe("currentBranch / collectRepoInfo", () => {
-  it("não herda branch nem arquivos alterados de um repositório git pai", () => {
+  it("não herda branch nem arquivos alterados de um repositório git pai", async () => {
     const parent = tempRepo();
     const child = path.join(parent, "service-without-git");
     try {
@@ -308,12 +310,22 @@ describe("currentBranch / collectRepoInfo", () => {
       fs.writeFileSync(path.join(parent, "dirty.txt"), "alterado");
 
       assert.equal(currentBranch(child), null);
+      assert.equal(await currentBranchAsync(child), null);
       const info = collectRepoInfo(child);
       assert.equal(info.branch, null);
       assert.equal(info.dirty, 0);
       assert.equal(info.ahead, 0);
       assert.equal(info.behind, 0);
       assert.equal(info.hasUpstream, false);
+      assert.deepEqual(await collectRepoInfoAsync(child), info);
+
+      // Também garante paridade em um repositório git real com working tree sujo.
+      spawnSync("git", ["config", "user.email", "t@t"], { cwd: parent, encoding: "utf8" });
+      spawnSync("git", ["config", "user.name", "t"], { cwd: parent, encoding: "utf8" });
+      spawnSync("git", ["add", "dirty.txt"], { cwd: parent, encoding: "utf8" });
+      spawnSync("git", ["commit", "-qm", "init"], { cwd: parent, encoding: "utf8" });
+      fs.writeFileSync(path.join(parent, "dirty.txt"), "alterado de novo");
+      assert.deepEqual(await collectRepoInfoAsync(parent), collectRepoInfo(parent));
     } finally {
       fs.rmSync(parent, { recursive: true, force: true });
     }

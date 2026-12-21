@@ -15,7 +15,7 @@ import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
 import { BOOT_WINDOW_MS, createPortProbe } from "./listening-ports.mjs";
 import {
-  collectRepoInfo,
+  collectRepoInfoAsync,
   currentBranch,
   formatStatusLines,
   markDependenciesInstalled,
@@ -329,7 +329,7 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   killTimeoutMs?: number,
  *   now?: () => Date,
  *   openHelp?: (() => Promise<boolean>) | null,
- *   repoInfo?: (cwd: string) => import("./dev-status.mjs").RepoInfo | null,
+ *   repoInfo?: (cwd: string) => import("./dev-status.mjs").RepoInfo | null | Promise<import("./dev-status.mjs").RepoInfo | null>,
  *   branchOf?: (cwd: string) => string | null,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
@@ -368,7 +368,7 @@ export function superviseCommands(descriptors, opts = {}) {
         ? (candidates, message, pickOpts = {}) =>
             terminalMultiselect({ input, output, candidates, message, color, ...pickOpts })
         : null;
-  const repoInfo = opts.repoInfo ?? collectRepoInfo;
+  const repoInfo = opts.repoInfo ?? collectRepoInfoAsync;
   const branchOf = opts.branchOf ?? currentBranch;
   /** Estado de portas/watchers no SO consultado sob demanda pelo `ls`. */
   const probeServers = opts.probeServers ?? createPortProbe();
@@ -1134,23 +1134,33 @@ export function superviseCommands(descriptors, opts = {}) {
       }
     };
 
-    /** Status completo (processo, git, deps) no próprio terminal. */
-    const printStatus = () => {
+    /** Coleta SO e Git/deps em paralelo e imprime o status completo no próprio terminal. */
+    const showStatus = async () => {
+      const [, entries] = await Promise.all([
+        refreshServerStates().catch(() => {}),
+        Promise.all(
+          procs.map(async (p) => {
+            try {
+              return /** @type {[string, import("./dev-status.mjs").RepoInfo | null]} */ ([
+                p.name,
+                await repoInfo(p.cwd),
+              ]);
+            } catch {
+              return /** @type {[string, null]} */ ([p.name, null]);
+            }
+          }),
+        ),
+      ]);
+      if (shuttingDown || finished) return;
       const snap = snapshot();
-      const infos = new Map(
-        procs.map((p) => {
-          try {
-            return [p.name, repoInfo(p.cwd)];
-          } catch {
-            return [p.name, null];
-          }
-        }),
-      );
-      formatStatusLines(snap, infos, {
-        color,
-        now: Date.now(),
-        bootWindowMs,
-      }).forEach((l) => print(l));
+      const infos = new Map(entries);
+      block("Status dos Servidores", () => {
+        formatStatusLines(snap, infos, {
+          color,
+          now: Date.now(),
+          bootWindowMs,
+        }).forEach((l) => print(l));
+      });
     };
 
     const shutdown = async ({ interrupted = true } = {}) => {
@@ -1199,11 +1209,7 @@ export function superviseCommands(descriptors, opts = {}) {
           return;
         }
         case "status":
-          // Portas e árvore de watchers consultadas sob demanda na hora do `ls`.
-          refreshServerStates().then(
-            () => block("Status dos Servidores", printStatus),
-            () => block("Status dos Servidores", printStatus),
-          );
+          showStatus();
           return;
         case "add":
           addRepos(targets);
