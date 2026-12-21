@@ -413,6 +413,7 @@ export function superviseCommands(descriptors, opts = {}) {
       restartAfterStop: false,
       stopRequested: false,
       busy: false,
+      removed: false,
       /** Linhas recebidas enquanto o repo estava fora do foco. */
       hidden: /** @type {string[]} */ ([]),
       hiddenDropped: 0,
@@ -627,6 +628,7 @@ export function superviseCommands(descriptors, opts = {}) {
     };
 
     const start = (proc) => {
+      if (proc.removed || shuttingDown) return;
       if (proc.child) {
         warn(`${proc.name} já está rodando (pid ${proc.child.pid}).`);
         return;
@@ -689,7 +691,7 @@ export function superviseCommands(descriptors, opts = {}) {
         const waiters = proc.waiters.splice(0);
         waiters.forEach((w) => w());
 
-        if (proc.restartAfterStop && !shuttingDown) {
+        if (proc.restartAfterStop && !shuttingDown && !proc.removed) {
           proc.restartAfterStop = false;
           start(proc);
           return;
@@ -1060,10 +1062,13 @@ export function superviseCommands(descriptors, opts = {}) {
         const proc = byName.get(name);
         if (!proc) continue;
         if (proc.busy) {
-          warn(`${name}: install em andamento, aguarde.`);
+          warn(`${name}: ${proc.activity ?? "install"} em andamento, aguarde.`);
           continue;
         }
         act(`removendo ${name} do dev…`);
+        proc.removed = true;
+        proc.busy = true;
+        proc.activity = "removendo";
         proc.restartAfterStop = false;
         await stop(proc);
         const i = procs.indexOf(proc);
@@ -1211,7 +1216,7 @@ export function superviseCommands(descriptors, opts = {}) {
         const proc = byName.get(name);
         if (!proc) continue;
         if (proc.busy) {
-          warn(`${name}: install em andamento, aguarde.`);
+          warn(`${name}: ${proc.activity ?? "install"} em andamento, aguarde.`);
           continue;
         }
         if (action === "start") {

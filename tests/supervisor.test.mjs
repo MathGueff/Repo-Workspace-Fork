@@ -909,6 +909,27 @@ describe("superviseCommands: remove", () => {
     const result = await done;
     assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
   });
+
+  it("bloqueia restart concorrente durante a remoção para não deixar processo órfão", async () => {
+    const { input, out, done } = startSupervisor([
+      descriptor("alpha"),
+      descriptor("beta"),
+    ]);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+    const [beta] = pidsOf(out.read(), "beta");
+
+    // Envia rm e rs em sequência imediata enquanto o processo ainda está encerrando.
+    input.write("rm beta\nrs beta\n");
+    await waitFor(() => /beta saiu do dev/.test(out.read()));
+    await waitFor(() => !isAlive(beta));
+    assert.equal(pidsOf(out.read(), "beta").length, 1, "não pode subir novo filho órfão");
+    assert.match(out.read(), /beta: removendo em andamento, aguarde\./);
+
+    input.write("q\n");
+    const result = await done;
+    assert.deepEqual(result.repos, ["alpha"]);
+  });
 });
 
 describe("superviseCommands: comandos do hub", () => {
