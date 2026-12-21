@@ -452,8 +452,9 @@ describe("superviseCommands: operações de repo", () => {
     await done;
   });
 
-  it("pull sem repo vai em todos; checkout exige branch e repo", async () => {
+  it("pull sem repo vai em todos; checkout exige branch e repo e diferencia dica Yarn vs Deno", async () => {
     const { ops, calls } = fakeOps({
+      installCommand: (repo) => (repo === "alpha" ? "yarn" : null),
       checkout: (branch, repos) => {
         calls.push(["checkout", branch, repos]);
         return { okCount: 1, errorCount: 0, skippedCount: 0, depsChanged: repos };
@@ -477,14 +478,15 @@ describe("superviseCommands: operações de repo", () => {
     input.write("checkout main\n");
     await waitFor(() => /Uso: switch <branch> <repo\.\.\.>/.test(out.read()));
 
-    input.write("co feat/x al\n");
+    input.write("co feat/x al be\n");
     await waitFor(() => calls.some((c) => c[0] === "checkout"));
     assert.deepEqual(calls.find((c) => c[0] === "checkout"), [
       "checkout",
       "feat/x",
-      ["alpha"],
+      ["alpha", "beta"],
     ]);
     await waitFor(() => /dependências mudaram em alpha: rode "install alpha"/.test(out.read()));
+    await waitFor(() => /configuração Deno mudou em beta: rode "rs beta" para reiniciar\./.test(out.read()));
 
     input.write("q\n");
     await done;

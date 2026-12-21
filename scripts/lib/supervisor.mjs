@@ -112,10 +112,12 @@ const SERVER_ACTION_MESSAGES = {
   restart: "Servidores para reiniciar",
 };
 
-/** Arquivos que, se mudarem num pull/checkout, pedem `install`. */
+/** Arquivos que, se mudarem num pull/checkout, pedem `install` ou reinício (Deno). */
 export const DEPENDENCY_FILES = [
   "package.json",
   "yarn.lock",
+  "package-lock.json",
+  "pnpm-lock.yaml",
   "deno.json",
   "deno.lock",
 ];
@@ -889,9 +891,22 @@ export function superviseCommands(descriptors, opts = {}) {
 
     const hintDependencyChanges = (changed) => {
       if (!changed?.length) return;
-      warn(
-        `dependências mudaram em ${changed.join(", ")}: rode "install ${changed.join(" ")}" (para, instala e sobe de novo).`,
-      );
+      const installable = [];
+      const denoOnly = [];
+      for (const name of changed) {
+        if (ops?.installCommand?.(name)) installable.push(name);
+        else denoOnly.push(name);
+      }
+      if (installable.length) {
+        warn(
+          `dependências mudaram em ${installable.join(", ")}: rode "install ${installable.join(" ")}" (para, instala e sobe de novo).`,
+        );
+      }
+      if (denoOnly.length) {
+        warn(
+          `configuração Deno mudou em ${denoOnly.join(", ")}: rode "rs ${denoOnly.join(" ")}" para reiniciar.`,
+        );
+      }
     };
 
     /**
