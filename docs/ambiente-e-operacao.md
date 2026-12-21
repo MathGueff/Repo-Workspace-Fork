@@ -1,4 +1,4 @@
-﻿# Ambiente e operação
+# Ambiente e operação
 
 > **Para que serve:** layout do hub, comandos Yarn e Source Control.
 > **Fonte da verdade:** scripts/repo-workspace.mjs, repos.config.json, package.json.
@@ -119,12 +119,12 @@ Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar
 | `stop <repo...>` | `kill` | Para apenas os servidores indicados |
 | `restart <repo...>` | `rs`, `r` | Reinicia os servidores indicados |
 | `ls` | `status`, `ps` | Mostra estado do processo (`subindo…`, `rodando`, `erro`, `caiu`), Git e dependências |
-| `add <repo...>` | — | Sobe repositórios do workspace que ficaram fora da seleção inicial |
+| `add <repo...>` | `a` | Sobe repositórios do workspace que ficaram fora da seleção inicial |
 | `remove <repo...>` | `rm` | Para e retira repositórios da sessão atual (`add` permite subir de novo) |
 | `focus <repo...> \| all` | `f` | Filtra os logs visíveis (guarda linhas recentes dos ocultos para reexibir ao voltar) |
 | `install <repo...>` | `i` | Para o servidor (se estiver no `dev`), roda `yarn` e sobe novamente |
-| `test <repo...>` | — | Roda a suíte (`CI=1`) em paralelo sem parar os servidores |
-| `pull [repo...]` | — | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
+| `test <repo...>` | `t` | Roda a suíte (`CI=1`) em paralelo sem parar os servidores |
+| `pull [repo...]` | `pl` | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
 | `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
 | `open [repo...]` | — | Atualiza os repositórios ativos no Source Control do editor |
 | `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |
