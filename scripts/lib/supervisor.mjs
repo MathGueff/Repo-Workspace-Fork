@@ -10,7 +10,6 @@ import {
 } from "./dev.mjs";
 import { discoverPackageRepos, discoverWorkspaceRepos } from "./config.mjs";
 import { resolveTestCommand } from "./test.mjs";
-import { activateRepos } from "./workspace.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
 import { BOOT_WINDOW_MS, createPortProbe } from "./listening-ports.mjs";
@@ -32,7 +31,7 @@ import {
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
  * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
- * do hub (`install`, `test`, `pull`, `switch`, `open`) sem sair dele, nos repos
+ * do hub (`install`, `test`, `pull`, `switch`) sem sair dele, nos repos
  * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
  * `{ interrupted: true }`; `quit` (`q`) encerra direto com `{ interrupted: false }`.
  */
@@ -76,13 +75,12 @@ const COMMAND_ALIASES = {
   switch: "switch",
   checkout: "switch",
   co: "switch",
-  open: "open",
 };
 
 const ACTIONS_WITH_TARGETS = new Set(["restart", "stop", "start"]);
 
 /** Operações que não podem rodar duas ao mesmo tempo. */
-const REPO_OPS = new Set(["install", "test", "pull", "switch", "open"]);
+const REPO_OPS = new Set(["install", "test", "pull", "switch"]);
 
 /** Quantos argumentos vêm antes dos repos (ex.: branch). */
 const LEADING_ARGS = { switch: ["<branch>"] };
@@ -1071,7 +1069,6 @@ export function superviseCommands(descriptors, opts = {}) {
         block(opRunning, () => {
           if (action === "pull") result = ops.pull(matched, log);
           else if (action === "switch") result = ops.checkout(params[0], matched, log);
-          else if (action === "open") result = ops.open?.(matched, log);
         });
         hintDependencyChanges(result?.depsChanged);
       } catch (e) {
@@ -1446,7 +1443,6 @@ export function superviseCommands(descriptors, opts = {}) {
  *   markInstalled?: (repo: string) => void,
  *   pull: (repos: string[], log: (line: string) => void) => RepoOpResult,
  *   checkout: (branch: string, repos: string[], log: (line: string) => void) => RepoOpResult,
- *   open?: (repos: string[], log: (line: string) => void) => unknown,
  *   testCommand?: (repo: string) => string | null,
  *   taskTarget?: (repo: string) => { name: string, cwd: string, env: NodeJS.ProcessEnv } | null,
  *   gitRepos?: () => string[],
@@ -1550,27 +1546,6 @@ export function buildRepoOps(root = ROOT, config = { nodeVersionByRepo: {}, igno
       trackDeps(repos, () =>
         checkoutRepos({ branch, repos, reposRoot: root, log }),
       ),
-    open: (repos, log) => {
-      let loggedError = false;
-      const r = activateRepos(repos, root, {
-        logError: (line) => {
-          loggedError = true;
-          log(line);
-        },
-      });
-      if (!r.ok && r.activated.length === 0) {
-        if (r.skipped.length) log(`ignorados (não são git): ${r.skipped.join(", ")}`);
-        if (r.failed.length) log(`falharam: ${r.failed.join(", ")}`);
-        if (r.error && !loggedError) log(r.error);
-        log("Source Control não foi alterado.");
-        return r;
-      }
-      log(`Source Control: ${r.activated.join(", ") || "nenhum"} (lista substituída).`);
-      if (r.skipped.length) log(`ignorados (não são git): ${r.skipped.join(", ")}`);
-      if (r.failed.length) log(`falharam: ${r.failed.join(", ")}`);
-      log("Repos removidos da lista só somem do painel após Reload Window.");
-      return r;
-    },
     testCommand: (repo) => resolveTestCommand(repo, config, root),
     taskTarget: (repo) => {
       const [d] = buildParallelCommands([{ repo, command: "" }], config, root);

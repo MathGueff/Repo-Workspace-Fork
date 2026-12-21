@@ -30,7 +30,6 @@ const HELP_ROWS = [
   ["test", "t", "<repo...>", "roda a suíte (CI=1) sem parar o servidor"],
   ["pull", "pl", "[repo...]", "fetch + pull --ff-only na branch atual"],
   ["switch", "checkout, co", "<branch> <repo...>", "troca de branch"],
-  ["open", "", "[repo...]", "ativa no Source Control (substitui a lista)"],
   "Ajuda",
   ["help", "h, ?", "[-i]", "abre esta ajuda numa janela (-i mostra no terminal)"],
 ];

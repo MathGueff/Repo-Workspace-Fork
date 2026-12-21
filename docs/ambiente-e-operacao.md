@@ -126,7 +126,6 @@ Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar
 | `test <repo...>` | `t` | Roda a suíte (`CI=1`) em paralelo sem parar os servidores |
 | `pull [repo...]` | `pl` | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
 | `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
-| `open [repo...]` | — | Atualiza os repositórios ativos no Source Control do editor |
 | `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |
 | `quit` | `q`, `.`, `exit` | Para todos os servidores e encerra o `yarn dev` imediatamente |
 
