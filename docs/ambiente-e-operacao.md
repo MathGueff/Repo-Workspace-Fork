@@ -109,12 +109,34 @@ REPOS_ROOT=/caminho/dos/clones yarn setup
 - **`yarn setup`**: seleciona **uma vez**, roda `yarn` só nos repos Yarn e, só após sucesso, inicia o dev em paralelo nos elegíveis.
 - **`yarn switch`** / **`yarn pull`**: o menu mostra a branch atual de cada clone ao lado do nome.
 
+### Supervisor interativo durante `yarn dev` (e fase `dev` do `setup`)
+
+Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar (`Tab`) e comandos que atuam sobre repositórios individuais (aceitando nome, prefixo único, número listado no `ls` ou `all`; sem `<repo>`, abre um menu multiselect no próprio terminal e segura os logs até confirmar ou cancelar com `Esc`):
+
+| Comando | Aliases | Papel |
+|---|---|---|
+| `start <repo...>` | `up` | Sobe um servidor parado |
+| `stop <repo...>` | `kill` | Para apenas os servidores indicados |
+| `restart <repo...>` | `rs`, `r` | Reinicia os servidores indicados |
+| `ls` | `status`, `ps` | Mostra estado do processo (`subindo…`, `rodando`, `erro`, `caiu`), Git e dependências |
+| `add <repo...>` | — | Sobe repositórios do workspace que ficaram fora da seleção inicial |
+| `remove <repo...>` | `rm` | Para e retira repositórios da sessão atual (`add` permite subir de novo) |
+| `focus <repo...> \| all` | `f` | Filtra os logs visíveis (guarda linhas recentes dos ocultos para reexibir ao voltar) |
+| `install <repo...>` | `i` | Para o servidor (se estiver no `dev`), roda `yarn` e sobe novamente |
+| `test <repo...>` | — | Roda a suíte (`CI=1`) em paralelo sem parar os servidores |
+| `pull [repo...]` | — | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
+| `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
+| `open [repo...]` | — | Atualiza os repositórios ativos no Source Control do editor |
+| `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |
+| `quit` | `q`, `.`, `exit` | Para todos os servidores e encerra o `yarn dev` imediatamente |
+
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 
-Quando a seleção foi pelo menu (não `--all` / `REPOS_SKIP_PROMPT` / nomes na CLI), o primeiro Ctrl+C enquanto os servidores `dev` rodam em paralelo **não** encerra a sessão de imediato: o CLI pergunta se você quer escolher repositórios de novo com a **mesma seleção marcada** (há uma pausa curta para o mesmo Ctrl+C não cancelar o confirm).
+Quando a seleção foi pelo menu (não `--all` / `REPOS_SKIP_PROMPT` / nomes na CLI), o primeiro Ctrl+C enquanto os servidores `dev` rodam **não** encerra a sessão de imediato: o CLI pergunta se você quer escolher repositórios de novo com a **seleção ativa atual marcada** — preservando repositórios incluídos ou removidos com `add` e `remove` durante a sessão (há uma pausa curta para o mesmo Ctrl+C não cancelar o confirm).
 
-- **Sim** → reabre o multiselect com a última confirmação pré-marcada; dá para incluir ou tirar um repo e subir só o `dev` de novo.
+- **Sim** → reabre o multiselect com os repositórios ativos pré-marcados; dá para incluir ou tirar um repo e subir só o `dev` de novo.
 - **Não** (ou Ctrl+C nesse confirm) → imprime `Encerrado.` e sai com código 0.
+- **Saída direta (`quit` / `q` / `.` / `exit`)** → para todos os servidores e encerra direto com código 0, sem perguntar reseleção.
 - No **`yarn setup`**, se o `yarn` sequencial já tinha terminado, o reselect **não** reinstala dependências — só a fase `dev`.
 - A pré-marcação vale **só nesta sessão**; a próxima `yarn dev` / `yarn setup` "fria" abre o menu sem marcar nada.
 
