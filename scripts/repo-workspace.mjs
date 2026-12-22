@@ -35,7 +35,7 @@ import {
 } from "./lib/git.mjs";
 import { resolveRoot } from "./lib/root.mjs";
 import { runDevReselectLoop } from "./lib/dev-loop.mjs";
-import { runDevSupervised } from "./lib/supervisor.mjs";
+import { runDevSupervised } from "./lib/dev-ops.mjs";
 import {
   runCommandsParallel,
   runYarnInstallSequential,
