@@ -6,6 +6,15 @@
 
 Use `CHANGELOG.md` na raiz para releases Keep a Changelog. Este arquivo guarda o detalhe por data.
 
+## 2026-12-21
+
+### Supervisor interativo no `yarn dev`
+
+- Prompt `dev>` com autocompletar (`Tab`), menus internos e comandos `start` (`up`), `stop` (`kill`), `restart` (`rs`, `r`), `ls` (`status`, `ps`), `add` (`a`), `remove` (`rm`), `focus` (`f`), `filter` (`fl`, `grep`), `clear` (`cl`), `help` (`h`, `?`) e `quit` (`q`, `.`, `exit`).
+- Comandos do hub in-place: `install` (`i`), `pull` (`pl`) e `switch` (`checkout`, `co`). Removidos `open` e `test` do supervisor.
+- Diagnóstico sob demanda no `ls` (portas TCP em `LISTEN`, árvore de watchers, Git e integridade das dependências).
+- Reselect pós-Ctrl+C preserva a lista ativa da sessão (incluindo `add` e `remove`); `quit` encerra direto.
+
 ## 2026-12-04
 
 ### Git pull em lote (issue #7)

@@ -20,7 +20,7 @@
 
 Durante `yarn dev` (e a etapa `dev` de `yarn setup`), o hub mantém um prompt `dev>` com saída prefixada por repositório, autocompletar por `Tab` e menus internos de seleção quando `<repo>` é omitido:
 
-- **Ciclo de vida por servidor:** `start` (`up`), `stop` (`kill`), `restart` (`rs`, `r`), `add` (`a`), `remove` (`rm`), `focus` (`f`), `ls` (`status`, `ps`), `help` (`h`, `?`) e `quit` (`q`, `.`, `exit`).
+- **Ciclo de vida por servidor:** `start` (`up`), `stop` (`kill`), `restart` (`rs`, `r`), `add` (`a`), `remove` (`rm`), `focus` (`f`), `filter` (`fl`, `grep`), `clear` (`cl`), `ls` (`status`, `ps`), `help` (`h`, `?`) e `quit` (`q`, `.`, `exit`).
 - **Diagnóstico sob demanda (`ls`):** consulta portas TCP em `LISTEN`, árvore de processos de watchers (`ts-node-dev`, `nodemon`, `tsx watch`, `node --watch`), branch/upstream/alterações Git e integridade das dependências — exibindo estados `subindo…`, `rodando`, `erro` e `caiu` sem expor URLs de host nem fazer polling em background.
 - **Comandos do hub sem sair do `dev`:** `install` (`i`, para o servidor, instala e sobe novamente), `pull` (`pl`) e `switch` (`checkout`, `co`).
 

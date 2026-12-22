@@ -28,7 +28,7 @@ import {
 /**
  * Supervisor do `yarn dev`: sobe cada repo como processo próprio, com saída
  * prefixada no mesmo terminal, e aceita comandos digitados enquanto roda
- * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `filter`, `quit`) para
+ * (`start`, `stop`, `restart`, `ls`, `add`, `remove`, `focus`, `filter`, `clear`, `quit`) para
  * mexer em um servidor sem derrubar os outros. Também roda os comandos de repo
  * do hub (`install`, `pull`, `switch`) sem sair dele, nos repos
  * do dev ou em qualquer outro do workspace. Ctrl+C para todos e resolve com
@@ -128,7 +128,7 @@ export { HELP_TEXT, formatHelp } from "./dev-help.mjs";
 /**
  * @param {string} line
  * @returns {{ action: string, targets: string[], raw?: string }}
- *   action: restart | stop | start | status | help | quit | empty | unknown
+ *   action: start | stop | restart | status | add | remove | focus | filter | clear | install | pull | switch | help | quit | empty | unknown
  */
 export function parseControlCommand(line) {
   const tokens = String(line).trim().split(/\s+/).filter(Boolean);
@@ -426,6 +426,9 @@ export function killProcessTree(pid, { force = false, sync = false } = {}) {
  *   openHelp?: (() => Promise<boolean>) | null,
  *   repoInfo?: (cwd: string) => import("./dev-status.mjs").RepoInfo | null | Promise<import("./dev-status.mjs").RepoInfo | null>,
  *   branchOf?: (cwd: string) => string | null,
+ *   probeServers?: (pids: number[]) => Promise<Map<number, boolean | { listening: boolean, watcher?: "active" | "idle" | "none" }>>,
+ *   bootWindowMs?: number,
+ *   watcherGraceMs?: number,
  *   ops?: RepoOps,
  *   catalog?: DevCatalog,
  *   pickRepos?: ((

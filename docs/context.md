@@ -22,7 +22,7 @@ Supervisor próprio para `yarn dev` e dependências declaradas em `package.json`
 
 ## Estado atual
 
-Hub Yarn orquestra clones irmãos (inclui Deno elegível); `yarn dev` e a etapa `dev` de `yarn setup` rodam sob supervisor interativo (`start`/`stop`/`restart`/`ls`/`add`/`remove`/`focus`/`quit` e comandos do hub in-place, com diagnóstico sob demanda de portas/watchers, Git e dependências no `ls`); `yarn pull` faz `git pull --ff-only` em lote (#7); após Ctrl+C em `dev`/`setup`, reselect preserva a lista ativa da sessão (#2), enquanto `quit` encerra direto. Detalhe em [especificacao](especificacao.md); histórico em [historico-de-mudancas](historico-de-mudancas.md) e [CHANGELOG](../CHANGELOG.md).
+Hub Yarn orquestra clones irmãos (inclui Deno elegível); `yarn dev` e a etapa `dev` de `yarn setup` rodam sob supervisor interativo (`start`/`stop`/`restart`/`ls`/`add`/`remove`/`focus`/`filter`/`clear`/`quit` e comandos do hub in-place, com diagnóstico sob demanda de portas/watchers, Git e dependências no `ls`); `yarn pull` faz `git pull --ff-only` em lote (#7); após Ctrl+C em `dev`/`setup`, reselect preserva a lista ativa da sessão (#2), enquanto `quit` encerra direto. Detalhe em [especificacao](especificacao.md); histórico em [historico-de-mudancas](historico-de-mudancas.md) e [CHANGELOG](../CHANGELOG.md).
 
 ## Índice
 

@@ -8,7 +8,8 @@ export const RESELECT_SETTLE_MS = 200;
 
 /**
  * Roda a fase dev em paralelo; se interrompido (Ctrl+C) em modo interativo,
- * pergunta se reescolhe repos com a última seleção confirmada pré-marcada.
+ * pergunta se reescolhe repos com a última seleção ativa pré-marcada
+ * (incluindo `add` e `remove` quando `runParallel` devolve `repos`).
  *
  * `runParallel` deve aceitar a seleção completa (ou a filtrada se `filterDev`
  * for passado) e devolver `{ interrupted }`. Em produção, use `runDevParallel`

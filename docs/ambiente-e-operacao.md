@@ -121,12 +121,16 @@ Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar
 | `ls` | `status`, `ps` | Mostra estado do processo (`subindo…`, `rodando`, `erro`, `caiu`), Git e dependências |
 | `add <repo...>` | `a` | Sobe repositórios do workspace que ficaram fora da seleção inicial |
 | `remove <repo...>` | `rm` | Para e retira repositórios da sessão atual (`add` permite subir de novo) |
-| `focus <repo...> \| all` | `f` | Filtra os logs visíveis (guarda linhas recentes dos ocultos para reexibir ao voltar) |
+| `focus <repo...> \| all` | `f` | Filtra os logs visíveis por servidor (guarda linhas recentes dos ocultos para reexibir ao voltar) |
+| `filter <texto> \| /regex/ \| off` | `fl`, `grep` | Filtra novos logs de servidor (texto case-insensitive ou regex com ANSI removido; `off`/`clear`/`all` desativam) |
+| `clear` | `cl` | Limpa a tela do terminal (em modo TTY) |
 | `install <repo...>` | `i` | Para o servidor (se estiver no `dev`), roda `yarn` e sobe novamente |
 | `pull [repo...]` | `pl` | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
 | `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
 | `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |
 | `quit` | `q`, `.`, `exit` | Para todos os servidores e encerra o `yarn dev` imediatamente |
+
+Quando `focus` e/ou `filter` estão ativos, o prompt exibe o contexto (ex.: `dev[api | filter: error]> `). No `filter`, o `Tab` autocompleta `off`, `clear` e `all`.
 
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 
