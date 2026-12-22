@@ -7,14 +7,18 @@ import { spawnSync } from "node:child_process";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import {
+  buildRepoOps,
+  createCompleter,
   createLineSplitter,
   parseControlCommand,
+  parseLogFilter,
   reposWithDependencyChanges,
   HELP_TEXT,
   formatNotice,
   formatRuler,
   resolveTargets,
   sanitizeLine,
+  stripAnsi,
   superviseCommands as rawSuperviseCommands,
 } from "../scripts/lib/supervisor.mjs";
 
@@ -42,9 +46,9 @@ function superviseCommands(descriptors, options = {}) {
 const here = path.dirname(fileURLToPath(import.meta.url));
 // Sem consultar o SO de verdade: nenhum teste abre porta.
 const noPorts = async () => new Map();
-/** Consulta fake: toda raiz consultada responde essas portas. */
-const portsFor = (...ports) => async (pids) =>
-  new Map(pids.map((pid) => [pid, ports.map((port) => ({ host: "localhost", port }))]));
+/** Consulta fake: toda raiz consultada responde com porta de aplicação aberta. */
+const listeningProbe = async (pids) =>
+  new Map(pids.map((pid) => [pid, { listening: true, watcher: "none" }]));
 const fixture = path.join(here, "fixtures", "fake-dev-server.mjs");
 
 describe("parseControlCommand", () => {
@@ -66,12 +70,14 @@ describe("parseControlCommand", () => {
     assert.equal(parseControlCommand("checkout main core").action, "switch");
     assert.equal(parseControlCommand("r core").action, "restart");
     assert.equal(parseControlCommand(".").action, "quit");
+    assert.equal(parseControlCommand("a core").action, "add");
     assert.equal(parseControlCommand("rm core").action, "remove");
-    assert.equal(parseControlCommand("cb feat/x main core").action, "create-branch");
-    assert.equal(parseControlCommand("test core").action, "test");
-    assert.equal(parseControlCommand("open").action, "open");
-    assert.equal(parseControlCommand("sync main all").action, "sync");
-    assert.equal(parseControlCommand("br").action, "branches");
+    assert.equal(parseControlCommand("clear").action, "clear");
+    assert.equal(parseControlCommand("cl").action, "clear");
+    assert.equal(parseControlCommand("filter error").action, "filter");
+    assert.equal(parseControlCommand("fl error").action, "filter");
+    assert.equal(parseControlCommand("grep error").action, "filter");
+    assert.equal(parseControlCommand("pl").action, "pull");
   });
 
   it("marca linha vazia e comando desconhecido", () => {
@@ -103,6 +109,28 @@ describe("resolveTargets", () => {
 
   it("não duplica alvos repetidos", () => {
     assert.deepEqual(resolveTargets(["core", "1"], names).matched, ["core"]);
+  });
+});
+
+describe("createCompleter", () => {
+  const completer = createCompleter({
+    names: () => ["alpha", "beta"],
+    addable: () => ["gamma"],
+    poolFor: (action) => (action === "switch" ? ["alpha", "beta", "zeta"] : ["alpha", "beta"]),
+  });
+
+  it("completa comandos mesmo com espaço inicial e diferencia add, switch <branch> e alvos", () => {
+    assert.deepEqual(completer("  re"), [["restart", "remove"], "re"]);
+    assert.deepEqual(completer("rs b"), [["beta"], "b"]);
+    assert.deepEqual(completer("add "), [["gamma"], ""]);
+    // No 1º argumento de switch/co (<branch>), não sugere nomes de repositórios.
+    assert.deepEqual(completer("co "), [[], ""]);
+    assert.deepEqual(completer("switch feat/"), [[], "feat/"]);
+    // A partir do 2º argumento de switch, sugere repos do dev + gitRepos + all.
+    assert.deepEqual(completer("co main z"), [["zeta"], "z"]);
+    assert.deepEqual(completer("filter "), [["off", "clear", "all"], ""]);
+    assert.deepEqual(completer("fl c"), [["clear"], "c"]);
+    assert.deepEqual(completer("unknown "), [[], ""]);
   });
 });
 
@@ -145,15 +173,16 @@ describe("HELP_TEXT", () => {
     assert.doesNotMatch(HELP_TEXT, /Pull\/checkout não reiniciam/);
   });
 
-  it("servidores na ordem start, stop, restart, ls, add, remove, focus, quit", () => {
-    const order = ["start", "stop", "restart", "ls", "add", "remove", "focus", "quit"];
+  it("separa Servidores (start..quit) e Saída (focus, filter, clear) na ordem certa", () => {
+    const order = ["start", "stop", "restart", "ls", "add", "remove", "quit", "focus", "filter", "clear"];
     const at = order.map((c) => HELP_TEXT.search(new RegExp(`^ {2}${c} `, "m")));
     assert.ok(at.every((i) => i > 0));
     assert.deepEqual([...at].sort((a, b) => a - b), at);
+    assert.match(HELP_TEXT, /^Saída:$/m);
   });
 
   it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["rs", "r", "kill", "up", "ps", "rm", "i", "co", "checkout", "cb", "br", "q", "."]) {
+    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "fl", "grep", "cl", "i", "pl", "co", "checkout", "q", "."]) {
       assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
     }
   });
@@ -178,6 +207,35 @@ describe("sanitizeLine", () => {
   it("remove OSC de título e não mexe em linha comum", () => {
     assert.equal(sanitizeLine("\x1b]0;yarn\x07ok"), "ok");
     assert.equal(sanitizeLine("[INFO] ts-node-dev"), "[INFO] ts-node-dev");
+  });
+});
+
+describe("stripAnsi / parseLogFilter", () => {
+  it("remove códigos ANSI de cor antes da comparação", () => {
+    assert.equal(stripAnsi("\x1b[31mERROR\x1b[0m: boom"), "ERROR: boom");
+  });
+
+  it("filtra texto simples case-insensitive e regex (/.../) sem flag g stateful", () => {
+    const plain = parseLogFilter("http error");
+    assert.equal("error" in plain, false);
+    assert.equal(plain.filter.test("\x1b[31mHTTP Error\x1b[0m 500"), true);
+    assert.equal(plain.filter.test("ok 200"), false);
+
+    const rx = parseLogFilter("/tick alpha [24]/g");
+    assert.equal("error" in rx, false);
+    assert.equal(rx.filter.test("tick alpha 2"), true);
+    assert.equal(rx.filter.test("tick alpha 4"), true);
+    assert.equal(rx.filter.test("tick alpha 3"), false);
+  });
+
+  it("desativa com vazio, off, clear ou all e rejeita regex inválida", () => {
+    assert.deepEqual(parseLogFilter(""), { filter: null });
+    assert.deepEqual(parseLogFilter("off"), { filter: null });
+    assert.deepEqual(parseLogFilter("CLEAR"), { filter: null });
+    assert.deepEqual(parseLogFilter("all"), { filter: null });
+    const bad = parseLogFilter("/[unclosed/");
+    assert.equal("error" in bad, true);
+    assert.match(bad.error, /Regex inválida/);
   });
 });
 
@@ -249,7 +307,7 @@ describe("superviseCommands", () => {
       exitWhenAllStopped: false,
       color: false,
       handleProcessSignals: false,
-      probeServers: portsFor(5000),
+      probeServers: listeningProbe,
     });
 
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
@@ -262,7 +320,6 @@ describe("superviseCommands", () => {
     await waitFor(() => !isAlive(alpha1));
     assert.equal(isAlive(beta), true, "beta deveria seguir rodando");
 
-    await waitFor(() => /beta no ar/.test(out.read()));
     input.write("ls\n");
     await waitFor(() => /Status dos Servidores[\s\S]*alpha\s+parado/.test(out.read()));
     assert.match(out.read(), /beta\s+rodando/);
@@ -278,8 +335,29 @@ describe("superviseCommands", () => {
 
     input.write("q\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "beta"] });
     await waitFor(() => !isAlive(alpha2) && !isAlive(beta2));
+  });
+
+  it("Ctrl+C (SIGINT no terminal) encerra com interrupted: true, diferente do quit", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: true,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      probeServers: noPorts,
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    const [alphaPid] = pidsOf(out.read(), "alpha");
+
+    input.write("\x03");
+    const result = await done;
+    assert.deepEqual(result, { interrupted: true, repos: ["alpha"] });
+    await waitFor(() => !isAlive(alphaPid));
   });
 
   it("avisa quando um servidor cai e segue com os outros", async () => {
@@ -304,7 +382,7 @@ describe("superviseCommands", () => {
     assert.equal(isAlive(pidsOf(out.read(), "ok")[0]), true);
 
     input.write("q\n");
-    assert.equal((await done).interrupted, true);
+    assert.equal((await done).interrupted, false);
   });
 
   it("sem controle interativo, encerra sozinho quando todos saem", async () => {
@@ -329,10 +407,6 @@ function fakeOps(overrides = {}) {
     calls,
     ops: {
       installCommand: () => null,
-      branches: (repos, log) => {
-        calls.push(["branches", repos]);
-        repos.forEach((r) => log(`${r}  main`));
-      },
       pull: (repos, log) => {
         calls.push(["pull", repos]);
         log("Resumo: ok");
@@ -340,10 +414,6 @@ function fakeOps(overrides = {}) {
       },
       checkout: (branch, repos) => {
         calls.push(["checkout", branch, repos]);
-        return result;
-      },
-      sync: (branch, repos) => {
-        calls.push(["sync", branch, repos]);
         return result;
       },
       ...overrides,
@@ -393,7 +463,7 @@ describe("superviseCommands: operações de repo", () => {
     await waitFor(() => /beta: sem package\.json/.test(out.read()));
 
     input.write("q\n");
-    assert.equal((await done).interrupted, true);
+    assert.equal((await done).interrupted, false);
   });
 
   it("install que falha deixa o servidor parado", async () => {
@@ -413,8 +483,38 @@ describe("superviseCommands: operações de repo", () => {
     await done;
   });
 
-  it("pull sem repo vai em todos; checkout exige branch e repo", async () => {
+  it("com exitWhenAllStopped, não encerra durante o install do último servidor ativo", async () => {
+    const installCmd = `"${process.execPath}" "${fixture}" crash 0`;
+    const { ops } = fakeOps({
+      installCommand: () => installCmd,
+    });
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: false,
+      exitWhenAllStopped: true,
+      color: false,
+      handleProcessSignals: false,
+      probeServers: noPorts,
+      ops,
+    });
+
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    input.write("install alpha\n");
+    await waitFor(() => /alpha: dependências instaladas/.test(out.read()));
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 2);
+    const alpha2 = pidsOf(out.read(), "alpha")[1];
+    assert.equal(isAlive(alpha2), true, "supervisor permaneceu vivo e subiu alpha de novo");
+
+    input.write("q\n");
+    await done;
+  });
+
+  it("pull sem repo vai em todos; checkout exige branch e repo e diferencia dica Yarn vs Deno", async () => {
     const { ops, calls } = fakeOps({
+      installCommand: (repo) => (repo === "alpha" ? "yarn" : null),
       checkout: (branch, repos) => {
         calls.push(["checkout", branch, repos]);
         return { okCount: 1, errorCount: 0, skippedCount: 0, depsChanged: repos };
@@ -438,17 +538,15 @@ describe("superviseCommands: operações de repo", () => {
     input.write("checkout main\n");
     await waitFor(() => /Uso: switch <branch> <repo\.\.\.>/.test(out.read()));
 
-    input.write("co feat/x al\n");
+    input.write("co feat/x al be\n");
     await waitFor(() => calls.some((c) => c[0] === "checkout"));
     assert.deepEqual(calls.find((c) => c[0] === "checkout"), [
       "checkout",
       "feat/x",
-      ["alpha"],
+      ["alpha", "beta"],
     ]);
     await waitFor(() => /dependências mudaram em alpha: rode "install alpha"/.test(out.read()));
-
-    input.write("br beta\n");
-    await waitFor(() => /beta {2}main/.test(out.read()));
+    await waitFor(() => /configuração Deno mudou em beta: rode "rs beta" para reiniciar\./.test(out.read()));
 
     input.write("q\n");
     await done;
@@ -483,7 +581,7 @@ describe("superviseCommands: add", () => {
 
     input.write("q\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "gamma"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "gamma"] });
     const gamma2 = pidsOf(out.read(), "gamma")[1];
     await waitFor(() => !isAlive(gamma2));
   });
@@ -548,7 +646,7 @@ describe("superviseCommands: menu de repos", () => {
 
     input.write("q\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "gamma"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "gamma"] });
   });
 });
 
@@ -669,6 +767,85 @@ describe("superviseCommands: focus", () => {
   });
 });
 
+describe("superviseCommands: filter", () => {
+  it("filtra novos logs por texto e regex, mantém avisos e limpa com off", async () => {
+    const { input, out, done } = startSupervisor([
+      descriptor("alpha", "tick"),
+      descriptor("beta", "tick"),
+    ]);
+    await waitFor(() => /tick beta 2/.test(out.read()));
+
+    input.write("filter\n");
+    await waitFor(() => /Nenhum filtro ativo/.test(out.read()));
+
+    input.write("filter tick beta\n");
+    await waitFor(() => /filtrando novos logs por "tick beta"/.test(out.read()));
+    const mark = out.read().length;
+    await waitFor(() => /\[beta\] tick beta/.test(out.read().slice(mark)));
+    assert.doesNotMatch(out.read().slice(mark), /\[alpha\] tick alpha/);
+
+    input.write("filter\n");
+    await waitFor(() => /Filtro ativo: "tick beta"/.test(out.read()));
+
+    input.write("filter /[unclosed/\n");
+    await waitFor(() => /Regex inválida/.test(out.read()));
+    const markAfterBad = out.read().length;
+    await waitFor(() => /\[beta\] tick beta/.test(out.read().slice(markAfterBad)));
+    assert.doesNotMatch(out.read().slice(markAfterBad), /\[alpha\] tick alpha/);
+
+    input.write("filter off\n");
+    await waitFor(() => /filtro removido/.test(out.read()));
+    const markAfterOff = out.read().length;
+    await waitFor(
+      () =>
+        /\[alpha\] tick alpha/.test(out.read().slice(markAfterOff)) &&
+        /\[beta\] tick beta/.test(out.read().slice(markAfterOff)),
+    );
+
+    input.write("q\n");
+    await done;
+  });
+});
+
+describe("superviseCommands: clear", () => {
+  it("limpa o terminal sem parar os servidores", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    const done = superviseCommands([descriptor("alpha")], {
+      input,
+      output: out.stream,
+      terminal: true,
+      exitWhenAllStopped: false,
+      color: false,
+      handleProcessSignals: false,
+      probeServers: noPorts,
+    });
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    const [alphaPid] = pidsOf(out.read(), "alpha");
+
+    const beforeClear = out.read().length;
+    input.write("clear\n");
+    await waitFor(() => out.read().slice(beforeClear).includes("\x1b[2J\x1b[3J\x1b[H"));
+    assert.match(
+      out.read().slice(beforeClear),
+      /\[DEV\].*Terminal limpo, novas mensagens aparecerão abaixo\./,
+    );
+    assert.equal(isAlive(alphaPid), true, "alpha deveria seguir rodando");
+
+    const beforeCl = out.read().length;
+    input.write("cl\n");
+    await waitFor(() => out.read().slice(beforeCl).includes("\x1b[2J\x1b[3J\x1b[H"));
+    assert.match(
+      out.read().slice(beforeCl),
+      /\[DEV\].*Terminal limpo, novas mensagens aparecerão abaixo\./,
+    );
+    assert.equal(isAlive(alphaPid), true, "alpha deveria seguir rodando após cl");
+
+    input.write("q\n");
+    await done;
+  });
+});
+
 describe("superviseCommands: help", () => {
   const run = async (openHelp, line) => {
     const input = new PassThrough();
@@ -766,18 +943,17 @@ describe("superviseCommands: ls", () => {
         deps: "stale",
       }),
       branchOf: () => "main",
-      probeServers: portsFor(5000),
+      probeServers: listeningProbe,
     });
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
-    await waitFor(() => /alpha no ar/.test(out.read()));
     input.write("ls\n");
     await waitFor(() => /⚠ subiu em main/.test(out.read()));
     input.write("q\n");
     await done;
     const text = out.read();
-    assert.match(text, /alpha no ar em http:\/\/localhost:5000\./);
+    assert.doesNotMatch(text, /no ar em http:\/\//);
+    assert.doesNotMatch(text, /\nhost /);
     assert.match(text, /alpha\s+rodando pid \d+ há \d+ s/);
-    assert.match(text, /\n\s+host http:\/\/localhost:5000\n/);
     assert.match(
       text,
       /feat\/x ↓3 ↑1 · ● 2 alterados · ⚠ deps mudaram: rode install alpha · ⚠ subiu em main: rs alpha/,
@@ -785,7 +961,7 @@ describe("superviseCommands: ls", () => {
   });
 });
 
-describe("superviseCommands: detecção de host", () => {
+describe("superviseCommands: sondagem sob demanda no ls", () => {
   const options = (input, out, extra) => ({
     input,
     output: out.stream,
@@ -793,62 +969,99 @@ describe("superviseCommands: detecção de host", () => {
     exitWhenAllStopped: false,
     color: false,
     handleProcessSignals: false,
-    hostTimings: { throttleMs: 10, idleMs: 20, bootWindowMs: 60_000 },
+    bootWindowMs: 60_000,
+    watcherGraceMs: 20,
     ...extra,
   });
 
-  it("junta servidores numa consulta, aplica rótulo/ignore e para quando estabiliza", async () => {
+  it("não sonda em background durante logs; consulta todos os servidores juntos só no ls", async () => {
     const input = new PassThrough();
     const out = captureOutput();
     const calls = [];
-    const probe = portsFor(3000, 3011, 4000);
-    const alpha = {
-      ...descriptor("alpha", "tick"),
-      hostConfig: { labels: { 3000: "app" }, ignore: [3011] },
-    };
     const done = superviseCommands(
-      [alpha, descriptor("beta", "tick")],
+      [descriptor("alpha", "tick"), descriptor("beta", "tick")],
       options(input, out, {
         probeServers: async (pids) => {
           calls.push(pids.length);
-          return probe(pids);
+          return listeningProbe(pids);
         },
       }),
     );
     try {
-      await waitFor(() => /alpha no ar em app http:\/\/localhost:3000, http:\/\/localhost:4000\./.test(out.read()));
-      await waitFor(() =>
-        /beta no ar em http:\/\/localhost:3000, http:\/\/localhost:3011, http:\/\/localhost:4000\./.test(out.read()),
-      );
-      // Os dois seguem logando a cada 40 ms, mas as portas repetiram: sem consulta nova.
-      await new Promise((r) => setTimeout(r, 150));
-      const settled = calls.length;
-      await new Promise((r) => setTimeout(r, 250));
-      assert.equal(calls.length, settled, "não consulta mais depois de estabilizar");
+      await waitFor(() => /tick alpha 3/.test(out.read()) && /tick beta 3/.test(out.read()));
+      assert.equal(calls.length, 0, "nenhuma consulta ao SO em background durante logs");
+
       input.write("ls\n");
-      await waitFor(() => /host app http:\/\/localhost:3000 · http:\/\/localhost:4000\n/.test(out.read()));
-      assert.equal(calls.length, settled + 1, "o ls consulta na hora");
-      assert.equal(calls.at(-1), 2, "uma consulta só para os dois servidores");
+      await waitFor(() => /alpha\s+rodando pid \d+/.test(out.read()));
+      assert.match(out.read(), /beta\s+rodando pid \d+/);
+      assert.deepEqual(calls, [2], "uma única consulta sob demanda para os dois servidores");
     } finally {
       input.write("q\n");
       await done;
     }
   });
 
-  it("ls mostra host fechado quando a porta some com o processo vivo", async () => {
+  it("ls acusa erro com porta fechada quando uma porta antes aberta fecha com o processo vivo", async () => {
     const input = new PassThrough();
     const out = captureOutput();
     let open = true;
-    const probe = portsFor(5000);
     const done = superviseCommands(
       [descriptor("alpha")],
-      options(input, out, { probeServers: async (pids) => (open ? probe(pids) : new Map()) }),
+      options(input, out, {
+        probeServers: async (pids) =>
+          open ? listeningProbe(pids) : new Map(pids.map((pid) => [pid, { listening: false, watcher: "none" }])),
+      }),
     );
     try {
-      await waitFor(() => /alpha no ar em http:\/\/localhost:5000\./.test(out.read()));
-      open = false;
+      await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
       input.write("ls\n");
-      await waitFor(() => /alpha\s+rodando pid \d+ há \d+ s · host fechado/.test(out.read()));
+      await waitFor(() => /alpha\s+rodando pid \d+/.test(out.read()));
+
+      open = false;
+      const beforeSecondLs = out.read().length;
+      input.write("ls\n");
+      await waitFor(() =>
+        /alpha\s+erro pid \d+ há \d+ s · porta fechada/.test(out.read().slice(beforeSecondLs)),
+      );
+    } finally {
+      input.write("q\n");
+      await done;
+    }
+  });
+
+  it("ls reflete o estado do watcher no SO: subindo com filho vivo, erro sem filho e rodando ao abrir porta", async () => {
+    const input = new PassThrough();
+    const out = captureOutput();
+    /** @type {"active" | "idle"} */
+    let watcher = "active";
+    let listening = false;
+    const probeServers = async (pids) =>
+      new Map(pids.map((pid) => [pid, { listening, watcher }]));
+    const done = superviseCommands([descriptor("service")], options(input, out, { probeServers }));
+    try {
+      await waitFor(() => pidsOf(out.read(), "service").length === 1);
+
+      // 1) Filho do watcher vivo sem porta aberta → "subindo…".
+      input.write("ls\n");
+      await waitFor(() => /service\s+subindo… pid \d+/.test(out.read()));
+
+      // 2) Filho morreu e watcher ficou ocioso no SO → "erro … · aguardando alterações".
+      watcher = "idle";
+      const beforeCrashLs = out.read().length;
+      input.write("ls\n");
+      await waitFor(() =>
+        /service\s+erro pid \d+ há \d+ s · aguardando alterações/.test(
+          out.read().slice(beforeCrashLs),
+        ),
+      );
+
+      // 3) Ao recuperar (filho novo + porta aberta) → "rodando" sem linha de host.
+      watcher = "active";
+      listening = true;
+      const beforeRecoverLs = out.read().length;
+      input.write("ls\n");
+      await waitFor(() => /service\s+rodando pid \d+/.test(out.read().slice(beforeRecoverLs)));
+      assert.doesNotMatch(out.read().slice(beforeRecoverLs), /host http:\/\//);
     } finally {
       input.write("q\n");
       await done;
@@ -886,30 +1099,39 @@ describe("superviseCommands: remove", () => {
     await waitFor(() => pidsOf(out.read(), "beta").length === 2);
     input.write(".\n");
     const result = await done;
-    assert.deepEqual(result, { interrupted: true, repos: ["alpha", "beta"] });
+    assert.deepEqual(result, { interrupted: false, repos: ["alpha", "beta"] });
+  });
+
+  it("bloqueia restart concorrente durante a remoção para não deixar processo órfão", async () => {
+    const { input, out, done } = startSupervisor([
+      descriptor("alpha"),
+      descriptor("beta"),
+    ]);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
+    await waitFor(() => pidsOf(out.read(), "beta").length === 1);
+    const [beta] = pidsOf(out.read(), "beta");
+
+    // Envia rm e rs em sequência imediata enquanto o processo ainda está encerrando.
+    input.write("rm beta\nrs beta\n");
+    await waitFor(() => /beta saiu do dev/.test(out.read()));
+    await waitFor(() => !isAlive(beta));
+    assert.equal(pidsOf(out.read(), "beta").length, 1, "não pode subir novo filho órfão");
+    assert.match(out.read(), /beta: removendo em andamento, aguarde\./);
+
+    input.write("q\n");
+    const result = await done;
+    assert.deepEqual(result.repos, ["alpha"]);
   });
 });
 
 describe("superviseCommands: comandos do hub", () => {
-  it("aceita repos fora do dev e roda test, create-branch e open", async () => {
-    const node = `"${process.execPath}" "${fixture}"`;
+  it("aceita repos fora do dev", async () => {
     const { ops, calls } = fakeOps({
       gitRepos: () => ["alpha", "zeta"],
       packageRepos: () => ["alpha", "zeta"],
-      testCommand: (repo) => `${node} crash ${repo === "alpha" ? 0 : 1}`,
-      taskTarget: (repo) => ({ name: repo, cwd: here, env: process.env }),
-      createBranch: (nova, origem, repos) => {
-        calls.push(["create-branch", nova, origem, repos]);
-        return { okCount: repos.length, errorCount: 0, skippedCount: 0 };
-      },
-      open: (repos, log) => {
-        calls.push(["open", repos]);
-        log("Source Control: ok");
-      },
     });
     const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
     await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
-    const [alpha] = pidsOf(out.read(), "alpha");
 
     input.write("pull zeta\n");
     await waitFor(() => calls.some((c) => c[0] === "pull"));
@@ -918,26 +1140,28 @@ describe("superviseCommands: comandos do hub", () => {
     input.write("pull nope\n");
     await waitFor(() => /Repo desconhecido: nope/.test(out.read()));
 
-    input.write("cb feat/x main zeta 1\n");
-    await waitFor(() => calls.some((c) => c[0] === "create-branch"));
-    assert.deepEqual(calls.find((c) => c[0] === "create-branch"), [
-      "create-branch",
-      "feat/x",
-      "main",
-      ["zeta", "alpha"],
-    ]);
+    input.write("q\n");
+    await done;
+  });
 
-    input.write("open\n");
-    await waitFor(() => calls.some((c) => c[0] === "open"));
-    assert.deepEqual(calls.find((c) => c[0] === "open"), ["open", ["alpha"]]);
+  it("shutdown aguarda encerramento de tasks avulsas (ex.: install) em andamento", async () => {
+    // Task que fica viva até ser morta pelo shutdown (modo serve do fake-dev-server).
+    const longTaskCmd = `"${process.execPath}" "${fixture}"`;
+    const { ops } = fakeOps({
+      packageRepos: () => ["alpha", "zeta"],
+      installCommand: () => longTaskCmd,
+      taskTarget: (repo) => ({ name: repo, cwd: here, env: { ...process.env, FAKE_NAME: `task-${repo}` } }),
+    });
+    const { input, out, done } = startSupervisor([descriptor("alpha")], ops);
+    await waitFor(() => pidsOf(out.read(), "alpha").length === 1);
 
-    input.write("test alpha zeta\n");
-    await waitFor(() => /zeta: testes falharam \(código 1\)/.test(out.read()));
-    assert.match(out.read(), /alpha: testes passaram/);
-    assert.equal(isAlive(alpha), true, "test não para o servidor");
-    assert.equal(pidsOf(out.read(), "alpha").length, 1);
+    input.write("install zeta\n");
+    await waitFor(() => pidsOf(out.read(), "task-zeta").length === 1);
+    const [taskPid] = pidsOf(out.read(), "task-zeta");
+    assert.equal(isAlive(taskPid), true);
 
     input.write("q\n");
     await done;
+    assert.equal(isAlive(taskPid), false, "a task em background deve estar encerrada quando o supervisor resolve");
   });
 });

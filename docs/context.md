@@ -12,7 +12,7 @@ Hub Yarn local que orquestra vários repositórios Git irmãos: `yarn`, `yarn de
 
 ## Stack e operação
 
-Dependências declaradas em `package.json` (amostra): concurrently, prompts.
+Supervisor próprio para `yarn dev` e dependências declaradas em `package.json`: `prompts` (menus CLI) e `concurrently` (execução paralela de `yarn test`).
 
 ## Decisões fixas
 
@@ -22,7 +22,7 @@ Dependências declaradas em `package.json` (amostra): concurrently, prompts.
 
 ## Estado atual
 
-Hub Yarn orquestra clones irmãos (inclui Deno elegível); `yarn pull` faz `git pull --ff-only` em lote (#7); `dev`/`setup` (fase dev) rodam sob um supervisor com comandos por servidor (`start`, `stop`, `restart`, `add`, `remove`) e os comandos de repo do hub (`install`, `test`, `sync`…) e Ctrl+C encerra tudo. Detalhe em [especificacao](especificacao.md); histórico em [historico-de-mudancas](historico-de-mudancas.md) e [CHANGELOG](../CHANGELOG.md).
+Hub Yarn orquestra clones irmãos (inclui Deno elegível); `yarn dev` e a etapa `dev` de `yarn setup` rodam sob supervisor interativo (`start`/`stop`/`restart`/`ls`/`add`/`remove`/`focus`/`filter`/`clear`/`quit` e comandos do hub in-place, com diagnóstico sob demanda de portas/watchers, Git e dependências no `ls`); `yarn pull` faz `git pull --ff-only` em lote (#7); Ctrl+C e `quit` param todos os servidores e encerram direto. Detalhe em [especificacao](especificacao.md); histórico em [historico-de-mudancas](historico-de-mudancas.md) e [CHANGELOG](../CHANGELOG.md).
 
 ## Índice
 

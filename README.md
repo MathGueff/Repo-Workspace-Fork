@@ -33,7 +33,7 @@ subpastas irmãs com package.json / deno.json / .git
 install | dev | test | setup | switch | pull | open
 ```
 
-Raiz operacional = pasta do hub ou `--root` / `REPOS_ROOT`. Em `yarn dev` (ou na fase `dev` do `yarn setup`), `start` / `stop` / `restart` / `add` / `remove` digitados no terminal mexem em um servidor sem derrubar os outros, e os comandos de repo do hub (`install`, `test`, `pull`, `switch`, `sync`, `create-branch`, `branches`, `open`) rodam sem sair do dev; Ctrl+C para todos e encerra. Guia completo (menus, Deno no PATH, Source Control, testes agregados): [`docs/ambiente-e-operacao.md`](docs/ambiente-e-operacao.md).
+Raiz operacional = pasta do hub ou `--root` / `REPOS_ROOT`. Em `yarn dev` (ou na fase `dev` do `yarn setup`), `start` / `stop` / `restart` / `add` / `remove` / `focus` / `filter` / `clear` digitados no terminal controlam os servidores sem derrubar os outros, e os comandos de repo do hub (`install`, `pull`, `switch`, `sync` / `sy`, `create-branch` / `cb`) rodam sem sair do dev (`branches` permanece na CLI via `yarn branches`); Ctrl+C e `quit` param todos e encerram direto. Guia completo (menus, Deno no PATH, Source Control, testes agregados): [`docs/ambiente-e-operacao.md`](docs/ambiente-e-operacao.md).
 
 ## Posicionamento
 

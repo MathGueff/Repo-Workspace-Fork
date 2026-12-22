@@ -1,6 +1,6 @@
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { ROOT } from "./root.mjs";
 
 const DEFAULT_GIT_IGNORE = new Set([
@@ -30,6 +30,33 @@ export function runGit(repoPath, args) {
     exitCode: result.status ?? 1,
     text,
   };
+}
+
+/**
+ * Executa comando git de forma assíncrona sem bloquear o event loop.
+ *
+ * @param {string} repoPath
+ * @param {string[]} args
+ * @returns {Promise<{ exitCode: number, text: string }>}
+ */
+export function runGitAsync(repoPath, args) {
+  return new Promise((resolve) => {
+    execFile(
+      "git",
+      ["-C", repoPath, ...args],
+      { encoding: "utf8", windowsHide: true, timeout: 5000 },
+      (error, stdout, stderr) => {
+        const text = [stdout, stderr].filter(Boolean).join("").trim();
+        const exitCode =
+          error && typeof error.code === "number"
+            ? error.code
+            : error
+              ? 1
+              : 0;
+        resolve({ exitCode, text });
+      },
+    );
+  });
 }
 
 export function isGitRepo(repoPath) {

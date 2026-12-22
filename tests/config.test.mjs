@@ -9,7 +9,6 @@ import {
   hasScript,
   loadConfig,
 } from "../scripts/lib/config.mjs";
-import { DEFAULT_HOST_DETECTION } from "../scripts/lib/listening-ports.mjs";
 
 describe("config e descoberta", () => {
   /** @type {string} */
@@ -58,25 +57,6 @@ describe("config e descoberta", () => {
     assert.ok(config.ignore.includes("node_modules"));
     assert.equal(config.nodeVersionByRepo.api, "20.18.3");
     assert.equal(config.testCommandByRepo.api, "yarn test:ci");
-  });
-
-  it("loadConfig: tempos da detecção de host com padrão e sobrescrita parcial", () => {
-    const external = path.join(tmp, "hosts.json");
-    fs.writeFileSync(
-      external,
-      JSON.stringify({
-        hostDetection: { throttleMs: 250, bootWindowMs: "x", idleMs: -1 },
-        hostsByRepo: { core: { labels: { 3000: "app" }, ignore: [3011] } },
-      }),
-    );
-    const config = loadConfig(tmp, external);
-    assert.deepEqual(config.hostDetection, {
-      ...DEFAULT_HOST_DETECTION,
-      throttleMs: 250,
-    });
-    assert.deepEqual(config.hostsByRepo.core.ignore, [3011]);
-    assert.deepEqual(loadConfig(tmp).hostDetection, { ...DEFAULT_HOST_DETECTION });
-    assert.deepEqual(loadConfig(tmp).hostsByRepo, {});
   });
 
   it("discoverPackageRepos lista só pastas com package.json não ignoradas", () => {

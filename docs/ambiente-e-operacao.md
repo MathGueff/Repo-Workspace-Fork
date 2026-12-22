@@ -1,4 +1,4 @@
-﻿# Ambiente e operação
+# Ambiente e operação
 
 > **Para que serve:** layout do hub, comandos Yarn e Source Control.
 > **Fonte da verdade:** scripts/repo-workspace.mjs, repos.config.json, package.json.
@@ -109,53 +109,34 @@ REPOS_ROOT=/caminho/dos/clones yarn setup
 - **`yarn setup`**: seleciona **uma vez**, roda `yarn` só nos repos Yarn e, só após sucesso, inicia o dev em paralelo nos elegíveis.
 - **`yarn switch`** / **`yarn pull`**: o menu mostra a branch atual de cada clone ao lado do nome.
 
-### Controlar um servidor por vez durante `yarn dev` (ou fase `dev` do `setup`)
+### Supervisor interativo durante `yarn dev` (e fase `dev` do `setup`)
 
-Cada repo sobe como processo próprio, com a saída prefixada no mesmo terminal. Enquanto os servidores rodam, digite um comando e Enter (no prompt `dev>`) para mexer em **um** servidor sem derrubar os outros:
+Enquanto os servidores rodam, o terminal exibe o prompt `dev>` com autocompletar (`Tab`) e comandos que atuam sobre repositórios individuais (aceitando nome, prefixo único, número listado no `ls` ou `all`; sem `<repo>`, abre um menu multiselect no próprio terminal e segura os logs até confirmar ou cancelar com `Esc`):
 
-| Comando | Efeito |
-|---|---|
-| `start <repo>` (`up`) | sobe de novo um servidor parado ou que caiu |
-| `stop <repo>` (`kill`) | para só esse servidor |
-| `restart <repo>` (`rs`, `r`) | reinicia o servidor (mata a árvore de processos e sobe de novo) |
-| `ls` (`status`, `ps`) | lista cada servidor com número, estado, pid, tempo no ar, reinícios, queda (código e horário) e o que está rodando nele (install); embaixo, a branch, commits atrás/à frente do upstream (sem fetch: vale o último pull), arquivos alterados, dependências desatualizadas e branch trocada desde que o servidor subiu |
-| `add <repo...>` | sobe um repo que ficou fora da seleção inicial, sem mexer nos que já rodam (`add` sem repo lista os que estão fora; Tab completa) |
-| `remove <repo...>` (`rm`) | para o servidor e tira o repo do dev; ele volta para a lista do `add` |
-| `focus <repo...>` (`f`) | mostra só os logs desses repos; `focus all` volta a mostrar todos e `focus` sozinho diz o que está em foco |
-| `quit` (`q`, `.`, `exit`) | para todos, igual ao Ctrl+C |
-| `help` (`h`, `?`) | abre a ajuda numa janela própria do Windows, já no tamanho da tabela (fecha com qualquer tecla); `help -i` mostra no próprio terminal. Fora do Windows, ou sem terminal interativo, mostra no terminal |
+| Comando | Aliases | Papel |
+|---|---|---|
+| `start <repo...>` | `up` | Sobe um servidor parado |
+| `stop <repo...>` | `kill` | Para apenas os servidores indicados |
+| `restart <repo...>` | `rs`, `r` | Reinicia os servidores indicados |
+| `ls` | `status`, `ps` | Mostra estado do processo (`subindo…`, `rodando`, `erro`, `caiu`), Git e dependências |
+| `add <repo...>` | `a` | Sobe repositórios do workspace que ficaram fora da seleção inicial |
+| `remove <repo...>` | `rm` | Para e retira repositórios da sessão atual (`add` permite subir de novo) |
+| `focus <repo...> \| all` | `f` | Mostra os logs apenas dos servidores selecionados (guarda linhas recentes dos ocultos para reexibir ao voltar) |
+| `filter <texto> \| off` | `fl`, `grep` | Filtra novos logs (`/regex/` opcional; `off` limpa) |
+| `clear` | `cl` | Limpa o terminal sem parar os servidores |
+| `install <repo...>` | `i` | Para o servidor (se estiver no `dev`), roda `yarn` e sobe novamente |
+| `pull [repo...]` | `pl` | Executa `git pull --ff-only` (padrão: todos os repos do `dev`) |
+| `switch <branch> <repo...>` | `checkout`, `co` | Troca de branch e avisa se arquivos de dependência mudaram |
+| `sync <branch> <repo...>` | `sy` | `fetch` + troca de branch + `pull --ff-only` |
+| `create-branch <nova> <origem> <repo...>` | `cb` | Cria a branch a partir de `origin/<origem>` |
+| `help [-i]` | `h`, `?` | Abre a tabela de ajuda (em janela própria no Windows, ou inline com `-i`) |
+| `quit` | `q`, `.`, `exit` | Para todos os servidores e encerra o `yarn dev` imediatamente |
 
-`<repo>` aceita o nome, um prefixo único (`rs ux`), o número do `ls` (`rs 2`) ou `all`; dá para passar vários (`rs core mailer`). Tab completa comandos e nomes. Quando um servidor cai sozinho, o terminal avisa com o código de saída e a dica `rs <repo>`, e os outros continuam no ar.
-
-O `add` usa o mesmo comando (`yarn dev` ou `deno task dev`) e a mesma versão de Node que o repo teria se fosse marcado no menu.
-
-Os comandos de repo do hub também rodam dentro do dev, com o mesmo código do `yarn <comando>` de fora. Aceitam os repos do dev (nome, prefixo, número do `ls` ou `all`) e também qualquer outro repo do workspace pelo nome ou prefixo; sem repo, usam os do dev. `dev` e `setup` não têm equivalente: dentro do dev, use `add`.
-
-| Comando | Efeito |
-|---|---|
-| `install <repo...>` (`i`) | roda `yarn` com a versão de Node do repo. Se o repo está no dev, para o servidor antes e sobe de novo depois; se o `yarn` falhar, o servidor fica parado (`start <repo>` sobe mesmo assim). Repos só-Deno são pulados |
-| `test <repo...>` | igual ao `yarn test`: roda a suíte com `CI=1` e a versão de Node do repo, sem parar o servidor; avisa no fim quem passou e quem falhou |
-| `pull [repo...]` | igual ao `yarn pull` (`fetch` + `pull --ff-only`) |
-| `switch <branch> <repo...>` (`checkout`, `co`) | igual ao `yarn switch` |
-| `sync <branch> <repo...>` | igual ao `yarn sync` (fetch + troca de branch + pull) |
-| `create-branch <nova> <origem> <repo...>` (`cb`) | igual ao `yarn create-branch` (parte de `origin/<origem>`) |
-| `branches [repo...]` (`br`) | igual ao `yarn branches` |
-| `open [repo...]` | igual ao `yarn open`: ativa no Source Control e substitui a lista |
-
-Valem as mesmas regras dos comandos de fora: working tree sujo pula o repo, sem stash, rebase ou force. `pull`, `switch` e `sync` não reiniciam o servidor (o watch do próprio repo recarrega); se `package.json`, `yarn.lock`, `deno.json` ou `deno.lock` mudaram, o terminal sugere `install <repo>`. Só uma dessas operações roda por vez, e durante o git a saída dos servidores fica represada até ele terminar.
-
-### Como ler a saída do dev
-
-- Linhas `[repo] …` são a saída do próprio servidor (cor por repo).
-- Linhas com o selo **` DEV `** (preto sobre ciano) são do supervisor, sempre com o horário (`HH:MM:SS`) e um ícone por tipo: `▶` ação em andamento, `✔` sucesso, `⚠` aviso ou uso errado, `✖` erro, `■` servidor parado.
-- Servidor que **cai sozinho** sai numa linha inteira com fundo vermelho (`✖ core saiu (código 1)…`).
-- Com `focus`, os logs dos outros repos ficam ocultos, mas os avisos ` DEV ` (crash, parado, install) continuam aparecendo. O prompt vira `dev[core]>` e o `ls` marca os ocultos. As últimas 100 linhas de cada repo oculto ficam guardadas e são mostradas entre réguas quando ele volta ao foco.
-- "Deps mudaram" compara o lockfile com o que está em `node_modules`: depois de um `install` pelo dev vale o conteúdo (marcador `node_modules/.agx-deps-hash`), então um checkout que volta ao mesmo lockfile não acusa nada; sem esse marcador, compara a data do lockfile com a do `.yarn-integrity` / `.package-lock.json`.
-- Respostas de comando (`ls`, `help`, `branches`, `pull`, `switch`, `sync`, `create-branch`, `open`) saem entre réguas `── comando ───`, para não se misturarem com logs que chegam no meio.
+> `branches` continua disponível apenas via CLI (`yarn branches`).
 
 ### Ctrl+C durante `yarn dev` (ou fase `dev` do `setup`)
 
-Ctrl+C (ou `q`) para todos os servidores, mata a árvore de processos de cada um, imprime `Encerrado.` e sai. Não há pergunta de reescolha: para mudar quais repos rodam sem reiniciar a sessão, use `add <repo>` e `stop <repo>` dentro do dev. Um segundo Ctrl+C enquanto eles param força o encerramento.
+Ctrl+C ou o comando `quit` (`q`, `.`, `exit` ou Ctrl+D) para todos os servidores e encerra diretamente com código 0, sem pergunta de reescolha. Sem TTY, encerra sozinho quando todos os servidores saem.
 
 ### Como `yarn test` resolve cada suíte
 
@@ -221,8 +202,6 @@ Arquivo **opcional** na raiz do hub. Se estiver ausente ou inválido, entram val
 | `ignore` | Nomes de pastas na raiz do hub que **não** entram na lista. `node_modules`, `.git`, `scripts` e `tests` são sempre ignorados. |
 | `nodeVersionByRepo` | Objeto **nome da pasta** → **versão do Node**. Só altera o `PATH` quando `NVM_HOME` ou `NVM_SYMLINK` apontam para o NVM e a versão está instalada. |
 | `testCommandByRepo` | Objeto **nome da pasta** → **comando canônico de teste** para sobrescrever ou habilitar a detecção automática. |
-| `hostsByRepo` | Objeto **nome da pasta** → `{ "labels": { "<porta>": "<nome>" }, "ignore": [<porta>, …] }`. Dá nome às portas no `ls` do `yarn dev` e esconde as que não interessam. Sem entrada, o repo mostra toda porta em LISTEN. |
-| `hostDetection` | Tempos da detecção de host do `yarn dev`, em ms: `throttleMs` (intervalo mínimo entre consultas, padrão 1000), `idleMs` (consulta final depois do último log, padrão 2000) e `bootWindowMs` (janela de boot, padrão 180000). Valor ausente ou inválido usa o padrão. |
 
 Exemplo:
 
@@ -235,25 +214,9 @@ Exemplo:
   },
   "testCommandByRepo": {
     "legacy": "yarn test:ci"
-  },
-  "hostsByRepo": {
-    "core": {
-      "labels": { "3000": "app", "3015": "api", "3009": "job" },
-      "ignore": [3011]
-    }
-  },
-  "hostDetection": { "bootWindowMs": 300000 }
+  }
 }
 ```
-
-### Como o `yarn dev` acha o host
-
-O host vem das portas TCP em LISTEN da árvore de processos do servidor (o shell, o `yarn` e os `node` filhos), não do texto do log. No Windows a consulta usa `netstat -ano`. A tabela de processos, via PowerShell, só é lida quando aparece um processo novo escutando. No Linux e no macOS a consulta usa `lsof` + `ps`. Tudo vale para todos os servidores numa consulta só.
-
-- Durante o boot, cada linha de log dispara uma consulta (no máximo uma a cada `throttleMs`, mais uma final `idleMs` depois do último log). O servidor sai do boot quando as portas se repetem em duas consultas seguidas ou quando passa `bootWindowMs`.
-- O `ls` consulta na hora. Um servidor que já teve host e agora não tem porta aberta aparece como "host fechado" (ex.: o app caiu e o `tsnd` segue esperando mudança).
-- O inspector do Node (`--inspect`, em qualquer porta) fica fora do host. Só os processos com `--inspect`, `--inspect-brk` ou `--inspect-wait` na linha de comando são checados: cada porta nova deles recebe um `GET /json/version` uma vez, e a que responde com `Protocol-Version` é o inspector. Processos sem essas flags nunca recebem requisição. Quem liga o inspector só por `NODE_OPTIONS` não é checado; nesse caso, esconda a porta com o `ignore` de `hostsByRepo`.
-- Endereço `0.0.0.0`, `::` ou loopback aparece como `localhost`; um IP específico aparece como é.
 
 JSON estrito (sem comentários `//`).
 
