@@ -10,7 +10,7 @@ import { BOOT_WINDOW_MS } from "./listening-ports.mjs";
  */
 
 /** Arquivo que o dev grava em node_modules depois de um `install` com sucesso. */
-export const DEPS_MARKER = ".agx-deps-hash";
+export const DEPS_MARKER = ".repo-workspace-deps-hash";
 
 /** Lockfile → marcador que o gerenciador grava em node_modules ao instalar. */
 const LOCK_MARKERS = [
