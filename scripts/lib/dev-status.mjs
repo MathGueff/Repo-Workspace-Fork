@@ -2,7 +2,13 @@ import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
 import { runGit, runGitAsync } from "./git.mjs";
-import { BOOT_WINDOW_MS } from "./listening-ports.mjs";
+
+/**
+ * Janela máxima em que um servidor recém-iniciado sem porta aberta ainda
+ * aparece como "subindo…" no `ls`; depois disso passa a contar como "rodando"
+ * (ex.: workers/consumers que não abrem porta TCP).
+ */
+export const BOOT_WINDOW_MS = 3 * 60_000;
 
 /**
  * Status do `ls` do supervisor do `yarn dev`: junta o retrato dos processos

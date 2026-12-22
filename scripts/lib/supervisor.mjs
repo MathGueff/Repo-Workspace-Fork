@@ -11,8 +11,9 @@ import {
 import { discoverPackageRepos, discoverWorkspaceRepos } from "./config.mjs";
 import { HELP_TEXT, openHelpWindow } from "./dev-help.mjs";
 import { terminalMultiselect } from "./menu.mjs";
-import { BOOT_WINDOW_MS, createPortProbe } from "./listening-ports.mjs";
+import { createPortProbe } from "./listening-ports.mjs";
 import {
+  BOOT_WINDOW_MS,
   collectRepoInfoAsync,
   currentBranch,
   formatStatusLines,
