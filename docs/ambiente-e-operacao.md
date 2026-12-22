@@ -1,4 +1,4 @@
-# Ambiente e operação
+﻿# Ambiente e operação
 
 > **Para que serve:** layout do hub, comandos Yarn e Source Control.
 > **Fonte da verdade:** scripts/repo-workspace.mjs, repos.config.json, package.json.
