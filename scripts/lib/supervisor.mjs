@@ -44,10 +44,8 @@ import {
   parseLogFilter,
 } from "./supervisor-output.mjs";
 
-export { HELP_TEXT, formatHelp } from "./dev-help.mjs";
-
 /** Quantas linhas de um servidor oculto ficam guardadas para o refoco. */
-export const HIDDEN_BUFFER_LINES = 100;
+const HIDDEN_BUFFER_LINES = 100;
 
 /**
  * Mata o processo e toda a árvore dele (cmd → yarn → node no Windows).
@@ -55,7 +53,7 @@ export const HIDDEN_BUFFER_LINES = 100;
  * @param {number} pid
  * @param {{ force?: boolean, sync?: boolean }} [opts]
  */
-export function killProcessTree(pid, { force = false, sync = false } = {}) {
+function killProcessTree(pid, { force = false, sync = false } = {}) {
   if (!pid) return;
   if (process.platform === "win32") {
     const args = ["/pid", String(pid), "/T", "/F"];
@@ -144,7 +142,6 @@ export function superviseCommands(descriptors, opts = {}) {
   /** @type {any[]} */
   const procs = [];
   const byName = new Map();
-  const nameWidth = () => Math.max(0, ...names.map((n) => n.length));
 
   const addProc = (d) => {
     const i = procs.length;
@@ -523,6 +520,27 @@ export function superviseCommands(descriptors, opts = {}) {
       });
     };
 
+    /**
+     * Encerra uma árvore de processos com fallback para SIGKILL no Unix.
+     * @template T
+     * @param {number | undefined} pid
+     * @param {Promise<T>} donePromise
+     * @param {{ force?: boolean }} [stopOpts]
+     * @returns {Promise<T>}
+     */
+    const terminateWithTimeout = (pid, donePromise, { force = false } = {}) => {
+      if (!pid) return donePromise;
+      killProcessTree(pid, { force });
+      if (process.platform !== "win32" && !force) {
+        const timer = setTimeout(
+          () => killProcessTree(pid, { force: true }),
+          killTimeoutMs,
+        );
+        donePromise.then(() => clearTimeout(timer));
+      }
+      return donePromise;
+    };
+
     /** @returns {Promise<void>} */
     const stop = (proc, { force = false } = {}) => {
       if (!proc.child) return Promise.resolve();
@@ -530,15 +548,7 @@ export function superviseCommands(descriptors, opts = {}) {
       proc.stopRequested = true;
       proc.status = "stopping";
       const done = new Promise((r) => proc.waiters.push(r));
-      killProcessTree(pid, { force });
-      if (process.platform !== "win32" && !force) {
-        const timer = setTimeout(
-          () => killProcessTree(pid, { force: true }),
-          killTimeoutMs,
-        );
-        done.then(() => clearTimeout(timer));
-      }
-      return done;
+      return terminateWithTimeout(pid, done, { force });
     };
 
     const restart = (proc) => {
@@ -595,18 +605,8 @@ export function superviseCommands(descriptors, opts = {}) {
      * @param {Promise<number>} donePromise
      * @param {{ force?: boolean }} [stopOpts]
      */
-    const stopTask = (child, donePromise, { force = false } = {}) => {
-      if (!child.pid) return donePromise;
-      killProcessTree(child.pid, { force });
-      if (process.platform !== "win32" && !force) {
-        const timer = setTimeout(
-          () => killProcessTree(child.pid, { force: true }),
-          killTimeoutMs,
-        );
-        donePromise.then(() => clearTimeout(timer));
-      }
-      return donePromise;
-    };
+    const stopTask = (child, donePromise, { force = false } = {}) =>
+      terminateWithTimeout(child.pid, donePromise, { force });
 
     /**
      * Repo do dev (processo) ou de fora dele (só para tarefas avulsas).

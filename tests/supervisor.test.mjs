@@ -6,10 +6,7 @@ import path from "node:path";
 import { PassThrough, Writable } from "node:stream";
 import { fileURLToPath } from "node:url";
 import { buildRepoOps } from "../scripts/lib/dev-ops.mjs";
-import {
-  HELP_TEXT,
-  superviseCommands as rawSuperviseCommands,
-} from "../scripts/lib/supervisor.mjs";
+import { superviseCommands as rawSuperviseCommands } from "../scripts/lib/supervisor.mjs";
 
 const activeSupervisors = [];
 afterEach(async () => {
@@ -39,33 +36,6 @@ const noPorts = async () => new Map();
 const listeningProbe = async (pids) =>
   new Map(pids.map((pid) => [pid, { listening: true, watcher: "none" }]));
 const fixture = path.join(here, "fixtures", "fake-dev-server.mjs");
-
-describe("HELP_TEXT", () => {
-  it("tem colunas Comando, Alias, Parâmetros e Descrição alinhadas", () => {
-    const lines = HELP_TEXT.split("\n");
-    assert.match(lines[0], /^ {2}Comando +Alias +Parâmetros +Descrição$/);
-    const col = (label) => lines[0].indexOf(label);
-    const co = lines.find((l) => l.trimStart().startsWith("switch"));
-    assert.equal(co.indexOf("checkout, co"), col("Alias"));
-    assert.equal(co.indexOf("<branch> <repo...>"), col("Parâmetros"));
-    assert.equal(co.indexOf("troca de branch"), col("Descrição"));
-    assert.doesNotMatch(HELP_TEXT, /Pull\/checkout não reiniciam/);
-  });
-
-  it("separa Servidores (start..quit) e Saída (focus, filter, clear) na ordem certa", () => {
-    const order = ["start", "stop", "restart", "ls", "add", "remove", "quit", "focus", "filter", "clear"];
-    const at = order.map((c) => HELP_TEXT.search(new RegExp(`^ {2}${c} `, "m")));
-    assert.ok(at.every((i) => i > 0));
-    assert.deepEqual([...at].sort((a, b) => a - b), at);
-    assert.match(HELP_TEXT, /^Saída:$/m);
-  });
-
-  it("todo comando com alias aceito pelo parser aparece na ajuda", () => {
-    for (const alias of ["rs", "r", "kill", "up", "ps", "a", "rm", "fl", "grep", "cl", "i", "pl", "co", "checkout", "q", "."]) {
-      assert.match(HELP_TEXT, new RegExp(`(?:^|[ ,])${alias.replace("?", "\\?")}(?:,| )`, "m"));
-    }
-  });
-});
 
 function captureOutput() {
   let text = "";
