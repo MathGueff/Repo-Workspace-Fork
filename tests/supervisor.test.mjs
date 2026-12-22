@@ -91,24 +91,24 @@ describe("parseControlCommand", () => {
 });
 
 describe("resolveTargets", () => {
-  const names = ["core", "indiky-server", "indiky-shorten", "uxvision-web"];
+  const names = ["api", "worker-a", "worker-b", "web"];
 
   it("aceita nome exato, prefixo único, número e all", () => {
-    assert.deepEqual(resolveTargets(["core"], names).matched, ["core"]);
-    assert.deepEqual(resolveTargets(["ux"], names).matched, ["uxvision-web"]);
-    assert.deepEqual(resolveTargets(["2"], names).matched, ["indiky-server"]);
+    assert.deepEqual(resolveTargets(["api"], names).matched, ["api"]);
+    assert.deepEqual(resolveTargets(["we"], names).matched, ["web"]);
+    assert.deepEqual(resolveTargets(["2"], names).matched, ["worker-a"]);
     assert.deepEqual(resolveTargets(["all"], names).matched, names);
   });
 
   it("recusa prefixo ambíguo, número fora da lista e nome desconhecido", () => {
-    const { matched, errors } = resolveTargets(["indiky", "9", "nope"], names);
+    const { matched, errors } = resolveTargets(["worker", "9", "nope"], names);
     assert.deepEqual(matched, []);
     assert.equal(errors.length, 3);
     assert.match(errors[0], /ambíguo/);
   });
 
   it("não duplica alvos repetidos", () => {
-    assert.deepEqual(resolveTargets(["core", "1"], names).matched, ["core"]);
+    assert.deepEqual(resolveTargets(["api", "1"], names).matched, ["api"]);
   });
 });
 
